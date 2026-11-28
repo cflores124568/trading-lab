@@ -3,6 +3,8 @@ import { A, useParams } from "@solidjs/router";
 import { batch, createMemo, createResource, createSignal, For, Show } from "solid-js";
 import AppShell from "../../components/AppShell";
 import { evaluationStatus } from "../../services/mffuEvidence";
+import { RUN_SELECTION_ANCHOR } from "../../services/paperSetup";
+import { scrollToHashTarget } from "../../utils/scrollToHashTarget";
 import {
   fetchExperiment,
   fetchExperimentResults,
@@ -126,6 +128,10 @@ export default function ExperimentDetailPage() {
     completedRuns().filter((run) => run.is_candidate),
   );
   const bestRun = createMemo(() => completedRuns()[0] ?? null);
+  scrollToHashTarget(
+    RUN_SELECTION_ANCHOR,
+    () => !experiment.loading && !experiment.error && Boolean(experiment()) && !results.loading,
+  );
 
   const handleRun = async () => {
     batch(() => {
@@ -361,11 +367,15 @@ export default function ExperimentDetailPage() {
               </div>
             </section>
 
-            <section class="app-panel app-panel-section">
+            <section id={RUN_SELECTION_ANCHOR} class="app-panel app-panel-section scroll-mt-28">
               <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                 <div class="space-y-2">
                   <h2 class="text-lg font-semibold">Ranked results</h2>
                   <p class="text-xs text-stone-400">Rankings describe this sweep. Validate finalists on unseen data before drawing conclusions.</p>
+                  <p class="text-xs text-stone-500">
+                    To paper trade a run, open its backtest to review it, then promote it. Promoting only
+                    adds it to the candidate registry; nothing starts running.
+                  </p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-xs text-stone-500">
                   <span>{completedRuns().length} completed</span>
