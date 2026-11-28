@@ -62,10 +62,10 @@ const field =
 
 function summarizeQuery(query: ChartPanelQuery): string {
   if (query.mode === "live") {
-    return `${query.symbol} on ${query.interval} for ${query.period}`;
+    return `Recent ${query.period} snapshot`;
   }
 
-  return `${query.symbol} on ${query.interval} from ${query.startDate || "Earliest"} to ${query.endDate || "Latest"}`;
+  return `${query.startDate || "Earliest"} – ${query.endDate || "Latest"}`;
 }
 
 function getLiveInterval(value: string): string {
@@ -276,7 +276,7 @@ export default function ChartPanel(props: Props) {
   return (
     <section
       class="workspace-panel app-panel flex h-full min-h-0 flex-col overflow-hidden"
-      aria-label={`${props.panel.title}${props.selected ? ", active panel" : ""}`}
+      aria-label={`${query().symbol} ${query().interval}${props.selected ? ", active panel" : ""}`}
       style={{ "border-radius": "0" }}
     >
       <div class="workspace-panel-header shrink-0">
@@ -296,13 +296,10 @@ export default function ChartPanel(props: Props) {
                   <GripVertical size={15} />
                 </button>
               </Show>
-              <h3 class="truncate text-sm font-semibold text-stone-100">{props.panel.title}</h3>
-              <span class="rounded-sm border border-stone-700 bg-stone-900 px-2 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-stone-200">
-                {query().symbol}
-              </span>
-              <span class="rounded-sm border border-stone-700/80 bg-stone-950 px-2 py-1 text-[11px] text-stone-400">
-                <span class="app-data">{query().interval}</span>
-              </span>
+              <h3 class="truncate text-sm font-semibold text-stone-100">{query().symbol} · {query().interval}</h3>
+              <Show when={!/^(?:[A-Z0-9]+ \d+[mhdw]|Chart \d+)$/.test(props.panel.title)}>
+                <span class="truncate text-xs text-stone-400">{props.panel.title}</span>
+              </Show>
               <span class={`rounded-sm border px-2 py-1 text-[11px] font-medium ${panelStateTone()}`}>
                 {panelStateLabel()}
               </span>

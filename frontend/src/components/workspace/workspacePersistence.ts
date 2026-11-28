@@ -46,15 +46,14 @@ function cloneSavedWorkspace(workspace: SavedWorkspace): SavedWorkspace {
   return {
     id: workspace.id,
     name: workspace.name,
-    selectedPreset: nextState.selectedPreset,
-    presets: nextState.presets,
+    ...nextState,
     accountProfile: normalizeWorkspaceAccountProfile(workspace.accountProfile),
   };
 }
 
 function resolvePrimaryQuery(workspace: SavedWorkspace): ChartPanelQuery | null {
   const selectedPresetPanels = workspace.presets[workspace.selectedPreset]?.panels ?? [];
-  const selectedPanelQuery = selectedPresetPanels[0]?.query;
+  const selectedPanelQuery = (selectedPresetPanels.find((panel) => panel.id === workspace.activePanelId) ?? selectedPresetPanels[0])?.query;
   if (selectedPanelQuery) {
     return selectedPanelQuery;
   }
@@ -228,8 +227,9 @@ export function applyWorkspaceLaunch(
       presetState.panels = [createWorkspacePanel(preset, 0)];
     }
 
-    presetState.panels[0] = {
-      ...presetState.panels[0],
+    const panelIndex = Math.max(0, presetState.panels.findIndex((panel) => panel.id === nextWorkspace.activePanelId));
+    presetState.panels[panelIndex] = {
+      ...presetState.panels[panelIndex],
       query: buildHistoricalLaunchQuery(intent),
     };
 

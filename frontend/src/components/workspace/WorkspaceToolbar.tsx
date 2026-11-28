@@ -20,6 +20,8 @@ interface Props {
   workspaces: WorkspaceOption[];
   preset: WorkspacePreset;
   options: WorkspacePresetOption[];
+  legacySet?: WorkspacePreset;
+  onLegacySetChange: (set: WorkspacePreset) => void;
   panelCount: number;
   canAddChart: boolean;
   canDeleteWorkspace: boolean;
@@ -108,6 +110,11 @@ export default function WorkspaceToolbar(props: Props) {
       <details class="workspace-settings">
         <summary class="inline-flex items-center gap-1.5 py-2 text-xs text-stone-400"><SlidersHorizontal size={13} /> Manage workspace</summary>
         <div class="flex flex-wrap items-end gap-3 border-t border-white/10 pt-3 pb-2">
+          {props.legacySet && <label class="text-xs text-stone-400">Saved chart set
+            <select class={field} value={props.legacySet} onChange={(e) => props.onLegacySetChange(e.currentTarget.value as WorkspacePreset)}>
+              <option value="focus">Original focus set</option><option value="split">Original split set</option><option value="grid">Original grid set</option>
+            </select>
+          </label>}
           <label class="min-w-0 flex-1 text-xs text-stone-400">Workspace name
             <input class={field} value={nameDraft()} maxLength={MAX_WORKSPACE_NAME_LENGTH}
               onInput={(event) => setNameDraft(event.currentTarget.value)} onBlur={commitWorkspaceName}

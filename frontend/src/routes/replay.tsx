@@ -719,9 +719,9 @@ function ReplayAccordionSection(props: {
 
 export default function ReplayLabPage() {
   const params = useParams<{ id?: string }>();
-  const [searchParams] = useSearchParams<{ backtestId?: string }>();
+  const [searchParams] = useSearchParams<{ backtestId?: string; workspaceId?: string; symbol?: string; interval?: string; start?: string; end?: string }>();
   const navigate = useNavigate();
-  const workspaceContext = createMemo(() => loadActiveWorkspaceContext());
+  const workspaceContext = createMemo(() => loadActiveWorkspaceContext(searchParams.workspaceId));
   const [symbols] = createResource(fetchSymbols);
   const [presets] = createResource(fetchPropPresets);
   const [savedSession] = createResource(() => params.id, fetchReplaySession);
@@ -829,11 +829,19 @@ export default function ReplayLabPage() {
       return;
     }
 
-    const query = context.query;
+    const chartLaunch = Boolean(searchParams.workspaceId && searchParams.symbol && searchParams.interval);
+    const query = chartLaunch ? {
+      mode: "historical" as const, symbol: searchParams.symbol, interval: searchParams.interval,
+      startDate: searchParams.start, endDate: searchParams.end,
+    } : context.query;
     const preferredSymbol = query?.symbol
       ? loadedSymbols.find((candidate) => candidate.symbol === query.symbol)
       : null;
-    const preferredInterval = query?.interval ? findInterval(query.interval) : null;
+    const preferredInterval = BACKTEST_INTERVALS.find((item) => item.value === query?.interval || getBackendInterval(item) === query?.interval);
+    if (chartLaunch && (!preferredSymbol || !preferredInterval)) {
+      setBannerError("This chart’s market or interval is unavailable in Replay Lab. Choose an available market to start another replay.");
+      return;
+    }
     const preferredPreset = context.accountProfile.propFirm
       ? findPresetByPropFirm(loadedPresets, context.accountProfile.propFirm)
       : null;
@@ -853,7 +861,7 @@ export default function ReplayLabPage() {
         setPreset(preferredPreset);
       }
       if (preferredSymbol || preferredInterval || preferredPreset || query?.mode === "historical") {
-        setWorkspaceSeedNotice(`Seeded setup defaults from ${context.workspaceName}.`);
+        setWorkspaceSeedNotice(chartLaunch ? `Replay window from ${context.workspaceName}.` : `Seeded setup defaults from ${context.workspaceName}.`);
       }
     });
   });

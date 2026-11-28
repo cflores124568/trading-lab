@@ -14,6 +14,7 @@ import {
   normalizeWorkspaceName,
   MAX_WORKSPACE_PANELS,
   reconcileWorkspaceLayout,
+  visibleWorkspacePanels,
   WORKSPACE_PRESET_OPTIONS,
   type ChartPanelQuery,
   type WorkspaceLayout,
@@ -45,6 +46,21 @@ export default function Dashboard() {
     const currentWorkspace = activeWorkspace();
     return currentWorkspace.presets[currentWorkspace.selectedPreset];
   });
+  const view = () => activeWorkspace().viewPreset ?? activeWorkspace().selectedPreset;
+  const activePanel = () => activePresetState().panels.find((p) => p.id === activeWorkspace().activePanelId) ?? activePresetState().panels[0];
+  const visiblePanels = () => visibleWorkspacePanels(activePresetState().panels, view(), activePanel()?.id, activeWorkspace().splitFirstId);
+  const selectPanel = (id: string) => batch(() => {
+    if (view() === "split") setWorkspace("workspaces", activeWorkspaceIndex(), "splitFirstId", visiblePanels()[0]?.id);
+    setWorkspace("workspaces", activeWorkspaceIndex(), "activePanelId", id);
+  });
+  const replayHref = () => {
+    const query = activePanel()?.query;
+    if (query?.mode !== "historical") return "/replay";
+    const params = new URLSearchParams({ workspaceId: activeWorkspace().id, symbol: query.symbol, interval: query.interval });
+    if (query.startDate) params.set("start", query.startDate);
+    if (query.endDate) params.set("end", query.endDate);
+    return "/replay?" + params;
+  };
   const canAddChart = createMemo(() => activePresetState().panels.length < MAX_WORKSPACE_PANELS);
   const canDeleteWorkspace = createMemo(() => workspace.workspaces.length > 1);
   const handleWorkspaceChange = (workspaceId: string) => {
@@ -105,7 +121,17 @@ export default function Dashboard() {
   };
 
   const handlePresetChange = (nextPreset: WorkspacePreset) => {
-    setWorkspace("workspaces", activeWorkspaceIndex(), "selectedPreset", nextPreset);
+    const index = activeWorkspaceIndex();
+    const set = activeWorkspace().selectedPreset;
+    const panels = [...activePresetState().panels];
+    const minimum = nextPreset === "split" ? 2 : 1;
+    batch(() => {
+      if (panels.length < minimum) {
+        while (panels.length < minimum) panels.push(createWorkspacePanel("grid", panels.length));
+        setWorkspace("workspaces", index, "presets", set, "panels", panels);
+      }
+      setWorkspace("workspaces", index, "viewPreset", nextPreset);
+    });
   };
 
   const handlePanelQueryChange = (panelId: string, nextQuery: ChartPanelQuery) => {
@@ -190,6 +216,8 @@ export default function Dashboard() {
     );
 
     batch(() => {
+      selectPanel(duplicatePanel.id);
+      setWorkspace("workspaces", workspaceIndex, "viewPreset", "grid");
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "panels", nextPanels);
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "layout", nextLayout);
     });
@@ -197,19 +225,7 @@ export default function Dashboard() {
 
   const handleLayoutChange = (nextLayout: WorkspaceLayout) => {
     const workspaceIndex = activeWorkspaceIndex();
-    const preset = workspace.workspaces[workspaceIndex].selectedPreset;
-    setWorkspace(
-      "workspaces",
-      workspaceIndex,
-      "presets",
-      preset,
-      "layout",
-      reconcileWorkspaceLayout(
-        preset,
-        nextLayout,
-        workspace.workspaces[workspaceIndex].presets[preset].panels.length,
-      ),
-    );
+    setWorkspace("workspaces", workspaceIndex, "presets", view(), "layout", nextLayout);
   };
 
   const handleAddChart = () => {
@@ -229,6 +245,8 @@ export default function Dashboard() {
     );
 
     batch(() => {
+      selectPanel(nextPanels[nextPanels.length - 1].id);
+      setWorkspace("workspaces", workspaceIndex, "viewPreset", "grid");
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "panels", nextPanels);
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "layout", nextLayout);
     });
@@ -305,10 +323,10 @@ export default function Dashboard() {
       actions={
         <>
           <A
-            href="/replay"
+            href={replayHref()}
             class="app-button-primary rounded-xl"
           >
-            Open Replay Lab
+            {activePanel()?.query.mode === "historical" ? `Replay this ${activePanel().query.symbol} window` : "Open Replay Lab"}
           </A>
           <A
             href="/replay-sessions"
@@ -342,7 +360,12 @@ export default function Dashboard() {
                 id: candidate.id,
                 name: candidate.name,
               }))}
-              preset={activeWorkspace().selectedPreset}
+              preset={view()}
+              legacySet={activeWorkspace().legacyChartSets ? activeWorkspace().selectedPreset : undefined}
+              onLegacySetChange={(set) => batch(() => {
+                setWorkspace("workspaces", activeWorkspaceIndex(), "selectedPreset", set);
+                setWorkspace("workspaces", activeWorkspaceIndex(), "viewPreset", set);
+              })}
               options={WORKSPACE_PRESET_OPTIONS}
               panelCount={activePresetState().panels.length}
               canAddChart={canAddChart()}
@@ -357,9 +380,12 @@ export default function Dashboard() {
             />
             <div class="min-h-0 flex-1">
               <WorkspaceGrid
-                preset={activeWorkspace().selectedPreset}
+                preset={view()}
                 panels={activePresetState().panels}
-                layout={activePresetState().layout}
+                visibleIds={visiblePanels().map((panel) => panel.id)}
+                activeId={activePanel().id}
+                onSelect={selectPanel}
+                layout={activeWorkspace().presets[view()].layout}
                 onLayoutChange={handleLayoutChange}
                 onPanelTitleChange={handlePanelTitleChange}
                 onPanelQueryChange={handlePanelQueryChange}
