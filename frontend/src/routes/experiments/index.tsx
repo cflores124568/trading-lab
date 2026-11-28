@@ -16,6 +16,7 @@ import PropPresetSelect from "../../components/PropPresetSelect";
 import StrategyParameterInput from "../../components/StrategyParameterInput";
 import { Check } from "lucide-solid";
 import { validateSessionStrategyGrid } from "../../services/strategyValidation";
+import { scrollToHashTarget } from "../../utils/scrollToHashTarget";
 import {
   BACKTEST_INTERVALS,
   STRATEGIES,
@@ -465,6 +466,11 @@ export default function ExperimentsIndexPage() {
   const [seedBacktest] = createResource(
     () => fromBacktestId() || undefined,
     async (id) => (id ? fetchBacktest(id) : null),
+  );
+  // Wait for the builder above to size itself so the deep link doesn't drift.
+  scrollToHashTarget(
+    "saved-experiments",
+    () => !symbols.loading && !presets.loading && !experiments.loading,
   );
 
   const defaultStrategy = STRATEGIES[0].value as StrategyValue;
