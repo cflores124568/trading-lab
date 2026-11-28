@@ -45,6 +45,12 @@ function formatTimestamp(value?: string | null): string {
   return new Date(value).toLocaleString();
 }
 
+// Experiment ranges are stored as plain dates. Show them as written instead of
+// shifting UTC midnight into the previous local evening.
+function formatReplayBound(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : formatTimestamp(value);
+}
+
 function formatCurrency(value?: number | null, signed = false): string {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return "n/a";
@@ -311,18 +317,26 @@ function runnerModeTone(mode?: string | null): string {
   }
 }
 
+// Moving status to `running` queues historical replay with the saved window and
+// policy mode (the backend reuses the runner-start guards). The runner form's
+// "Start historical replay" is the action that applies on-screen edits, so these
+// stay secondary and say which settings they use.
+const SAVED_SETTINGS_TITLE =
+  "Queues historical replay with the saved window and policy mode. Unsaved edits in the replay form are not applied.";
+
 function statusActions(status: PaperSessionStatus): Array<{
   label: string;
   status: PaperSessionStatus;
   tone: string;
+  title?: string;
 }> {
   switch (status) {
     case "draft":
       return [
         {
-          label: "Mark Ready",
+          label: "Mark session ready",
           status: "ready",
-          tone: "app-button-secondary",
+          tone: "app-button-primary",
         },
         {
           label: "Stop",
@@ -339,9 +353,10 @@ function statusActions(status: PaperSessionStatus): Array<{
     case "ready":
       return [
         {
-          label: "Start Running",
+          label: "Start with saved settings",
           status: "running",
-          tone: "app-button-primary",
+          tone: "app-button-secondary",
+          title: SAVED_SETTINGS_TITLE,
         },
         {
           label: "Pause",
@@ -387,9 +402,10 @@ function statusActions(status: PaperSessionStatus): Array<{
           tone: "app-button-secondary",
         },
         {
-          label: "Resume",
+          label: "Resume with saved settings",
           status: "running",
-          tone: "app-button-primary",
+          tone: "app-button-secondary",
+          title: SAVED_SETTINGS_TITLE,
         },
         {
           label: "Stop",
@@ -516,6 +532,7 @@ export default function PaperSessionDetailPage() {
     policyDecisionFromUnknown(runnerState().pending_decision),
   );
   const replayRunning = createMemo(() => runnerState().mode === "running" && session()?.status === "running");
+  const barsProcessed = createMemo(() => numberFromUnknown(runnerState().bars_processed) ?? 0);
   const blockedDecision = createMemo(() => runnerState().mode === "paused" && lastPolicyDecision()?.status === "blocked");
   const replayStatus = createMemo(() => {
     if (killSwitchEngaged()) return "Kill switch engaged";
@@ -523,6 +540,8 @@ export default function PaperSessionDetailPage() {
     if (blockedDecision()) return "Risk check blocked";
     if (runnerState().mode === "failed" || session()?.status === "failed") return "Replay failed";
     if (runnerState().mode === "completed") return "Replay complete";
+    // Start only queues intent; the separate paper worker processes candles.
+    if (replayRunning() && barsProcessed() === 0) return "Queued";
     if (replayRunning()) return "Running";
     if (session()?.status === "running") return "Runner idle";
     return describeStatus(session()?.status ?? "idle");
@@ -590,6 +609,63 @@ export default function PaperSessionDetailPage() {
   createEffect(() => setRunnerEndDate(isoToLocalInputValue(savedEnd())));
   createEffect(() => setRunnerPollInterval(String(savedInterval() ?? 750)));
   createEffect(() => setRunnerPolicyMode(activePolicyMode()));
+
+  // What "Start historical replay" will use. A blank field keeps the saved
+  // bound, the backend fills a missing saved bound from the candidate's
+  // experiment range, and an open bound reads to the first/last stored candle.
+  const replayWindowBound = (formValue: string, saved: string | null, experiment?: string | null) => {
+    if (formValue.trim()) return { value: localInputToIso(formValue), source: "form" as const };
+    if (saved) return { value: saved, source: "saved" as const };
+    if (experiment) return { value: experiment, source: "experiment" as const };
+    return { value: null, source: "open" as const };
+  };
+  const replayStart = createMemo(() =>
+    replayWindowBound(runnerStartDate(), savedStart(), candidate()?.experiment_snapshot.start_date),
+  );
+  const replayEnd = createMemo(() =>
+    replayWindowBound(runnerEndDate(), savedEnd(), candidate()?.experiment_snapshot.end_date),
+  );
+  const replayWindowNote = createMemo(() => {
+    const sources = [replayStart().source, replayEnd().source];
+    if (sources.includes("experiment")) return "Defaults to the candidate's experiment range.";
+    if (sources.includes("open")) return "An open bound uses the first or latest stored candle.";
+    return null;
+  });
+  const replayStartBlockedReason = createMemo(() => {
+    const status = session()?.status;
+    if (status === "draft") return "Mark the session ready before starting historical replay.";
+    if (status === "stopped") return "Reopen the session as ready before starting historical replay.";
+    if (status === "failed") return "Recover the session to ready before starting historical replay.";
+    if (candidate()?.lifecycle_status === "rejected") return "This session's candidate was rejected.";
+    if (killSwitchEngaged()) return "Reset the kill switch before starting historical replay.";
+    if (pendingPolicyDecision()) return "Resolve the pending decision before starting historical replay.";
+    if (forwardModeBlocked(runnerPolicyMode())) {
+      return `${policyModeLabel(runnerPolicyMode())} is locked while forward qualification collects evidence.`;
+    }
+    return null;
+  });
+  const replayProgress = createMemo(() => {
+    const bars = barsProcessed();
+    const mode = stringFromUnknown(runnerState().mode);
+    if (replayRunning() && bars === 0) return "Queued. Waiting for the paper worker to process the first candle.";
+    if (replayRunning()) return `Replaying. ${bars} bars processed.`;
+    if (mode === "completed") return `Finished after ${bars} bars.`;
+    if (mode === "failed") return "Replay failed. See the runner error above.";
+    if (mode === "paused") return bars > 0 ? `Paused after ${bars} bars.` : "Paused before the first candle.";
+    return bars > 0 ? `Not running. ${bars} bars processed so far.` : "Replay hasn't started.";
+  });
+  const decisionProgress = createMemo(() => {
+    const pending = pendingPolicyDecision();
+    if (pending) return `Waiting for your approval: ${describeStatus(pending.action_label)}.`;
+    const latest = lastPolicyDecision();
+    if (latest) {
+      const barIndex = latest.observation?.bar_index;
+      return `Latest decision: ${describeStatus(latest.action_label)} (${describeStatus(latest.status)})${
+        barIndex === undefined ? "" : ` on bar ${barIndex}`
+      }.`;
+    }
+    return "No policy decision yet.";
+  });
 
   const runSessionAction = async (key: string, work: () => Promise<void>) => {
     batch(() => {
@@ -831,7 +907,7 @@ export default function PaperSessionDetailPage() {
                     <span role="status" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.035] px-2.5 py-1 text-xs font-medium capitalize text-stone-200">
                       <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full" classList={{
                         "bg-amber-400": Boolean(pendingPolicyDecision() || blockedDecision() || killSwitchEngaged()),
-                        "bg-emerald-400": replayStatus() === "Running",
+                        "bg-emerald-400": replayStatus() === "Running" || replayStatus() === "Queued",
                         "bg-stone-400": !pendingPolicyDecision() && !blockedDecision() && !killSwitchEngaged() && !replayRunning(),
                       }} />
                       {replayStatus()}
@@ -907,11 +983,18 @@ export default function PaperSessionDetailPage() {
                 </div>
               </div>
 
+              <Show when={entry().status === "draft"}>
+                <p class="text-xs leading-5 text-stone-400">
+                  This session is a draft. Mark the session ready to enable historical replay. The
+                  paper bot's ready state on the candidate page is separate.
+                </p>
+              </Show>
               <div class="flex flex-wrap gap-2">
                 <For each={availableActions()}>
                   {(action) => (
                       <button
                         type="button"
+                        title={action.title}
                         disabled={
                           busyAction() === `status-${action.status}` ||
                           (action.status === "running" && forwardModeBlocked(activePolicyMode()))
@@ -997,7 +1080,7 @@ export default function PaperSessionDetailPage() {
                       </div>
                       <Show when={runnerPolicyMode() !== activePolicyMode()}>
                         <p class="mt-3 text-xs text-amber-300">
-                          This mode becomes active the next time you start the runner.
+                          This mode applies when you click Start historical replay.
                         </p>
                       </Show>
                     </div>
@@ -1155,29 +1238,35 @@ export default function PaperSessionDetailPage() {
                     </div>
 
                     <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_180px]">
-                      <input
-                        type="datetime-local"
-                        value={runnerStartDate()}
-                        onInput={(event) => setRunnerStartDate(event.currentTarget.value)}
-                        placeholder="Runner window start"
-                        class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
-                      />
-                      <input
-                        type="datetime-local"
-                        value={runnerEndDate()}
-                        onInput={(event) => setRunnerEndDate(event.currentTarget.value)}
-                        placeholder="Runner window end"
-                        class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
-                      />
-                      <input
-                        type="number"
-                        min="100"
-                        max="60000"
-                        value={runnerPollInterval()}
-                        onInput={(event) => setRunnerPollInterval(event.currentTarget.value)}
-                        placeholder="Poll ms"
-                        class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
-                      />
+                      <label class="block space-y-1.5">
+                        <span class="app-kicker">Replay start</span>
+                        <input
+                          type="datetime-local"
+                          value={runnerStartDate()}
+                          onInput={(event) => setRunnerStartDate(event.currentTarget.value)}
+                          class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
+                        />
+                      </label>
+                      <label class="block space-y-1.5">
+                        <span class="app-kicker">Replay end</span>
+                        <input
+                          type="datetime-local"
+                          value={runnerEndDate()}
+                          onInput={(event) => setRunnerEndDate(event.currentTarget.value)}
+                          class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
+                        />
+                      </label>
+                      <label class="block space-y-1.5">
+                        <span class="app-kicker">Poll ms</span>
+                        <input
+                          type="number"
+                          min="100"
+                          max="60000"
+                          value={runnerPollInterval()}
+                          onInput={(event) => setRunnerPollInterval(event.currentTarget.value)}
+                          class="w-full rounded-sm border border-stone-700 bg-stone-950 px-4 py-3 text-sm text-stone-100 outline-none transition-colors focus:border-stone-500"
+                        />
+                      </label>
                     </div>
 
                     <label class="inline-flex items-center gap-2 text-xs text-stone-400">
@@ -1190,15 +1279,44 @@ export default function PaperSessionDetailPage() {
                       Reset the bar cursor when starting.
                     </label>
 
+                    <dl class="grid gap-x-6 gap-y-3 rounded-sm border border-white/10 px-4 py-3 sm:grid-cols-[minmax(0,1.6fr)_auto_minmax(0,1fr)]">
+                      <div class="min-w-0">
+                        <dt class="app-kicker">Window</dt>
+                        <dd class="app-data mt-1 text-sm text-stone-100">
+                          {replayStart().value ? formatReplayBound(replayStart().value!) : "First stored candle"}
+                          {" → "}
+                          {replayEnd().value ? formatReplayBound(replayEnd().value!) : "Latest stored candle"}
+                        </dd>
+                        <Show when={replayWindowNote()}>
+                          {(note) => <dd class="mt-1 text-xs text-stone-500">{note()}</dd>}
+                        </Show>
+                      </div>
+                      <div>
+                        <dt class="app-kicker">Mode</dt>
+                        <dd class="mt-1">
+                          <span
+                            class={`inline-flex rounded-sm border px-2 py-0.5 text-xs font-medium ${policyModeTone(
+                              runnerPolicyMode(),
+                            )}`}
+                          >
+                            {policyModeLabel(runnerPolicyMode())}
+                          </span>
+                        </dd>
+                      </div>
+                      <div>
+                        <dt class="app-kicker">Cursor</dt>
+                        <dd class="mt-1 text-sm text-stone-300">
+                          {runnerResetCursor() || barsProcessed() === 0
+                            ? "From the window's first candle"
+                            : `Continues after bar ${barsProcessed()}`}
+                        </dd>
+                      </div>
+                    </dl>
+
                     <div class="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={
-                          busyAction() === "runner-start" ||
-                          Boolean(pendingPolicyDecision()) ||
-                          killSwitchEngaged() ||
-                          forwardModeBlocked(runnerPolicyMode())
-                        }
+                        disabled={busyAction() === "runner-start" || Boolean(replayStartBlockedReason())}
                         onClick={handleRunnerStart}
                         class="rounded-sm bg-stone-100 px-4 py-2 text-sm font-semibold text-stone-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:bg-stone-800 disabled:text-stone-500"
                       >
@@ -1210,7 +1328,7 @@ export default function PaperSessionDetailPage() {
                         onClick={handleRunnerPause}
                         class="rounded-sm border border-stone-700 px-4 py-2 text-sm font-medium text-stone-100 transition-colors hover:border-stone-500 hover:bg-stone-900 disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500"
                       >
-                        {busyAction() === "runner-pause" ? "Pausing..." : "Pause Runner"}
+                        {busyAction() === "runner-pause" ? "Pausing..." : "Pause replay"}
                       </button>
                       <div class="flex items-center gap-2 rounded-sm border border-stone-700 px-2 py-1.5">
                         <input
@@ -1239,6 +1357,20 @@ export default function PaperSessionDetailPage() {
                         </button>
                       </div>
                     </div>
+                    <Show when={replayStartBlockedReason()}>
+                      {(reason) => <p class="text-xs text-amber-300">{reason()}</p>}
+                    </Show>
+                    <div role="status" aria-live="polite" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-400">
+                      <span class="inline-flex items-center gap-2">
+                        <span
+                          aria-hidden="true"
+                          class={`h-1.5 w-1.5 rounded-full ${replayRunning() ? "bg-emerald-400" : "bg-stone-500"}`}
+                        />
+                        {replayProgress()}
+                      </span>
+                      <span aria-hidden="true" class="text-stone-700">·</span>
+                      <span class={pendingPolicyDecision() ? "text-amber-200" : ""}>{decisionProgress()}</span>
+                    </div>
                   </div>
 
                   <div id="paper-decision-trace" tabindex="-1" class="scroll-mt-5 rounded-md border border-stone-800 bg-stone-950/60">
@@ -1255,7 +1387,7 @@ export default function PaperSessionDetailPage() {
                       when={policyDecisions().length > 0}
                       fallback={
                         <div class="px-4 py-6 text-sm text-stone-500">
-                          Start or step the runner to create the first policy decision.
+                          Start historical replay or step bars to create the first policy decision.
                         </div>
                       }
                     >
