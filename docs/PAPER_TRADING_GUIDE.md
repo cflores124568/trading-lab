@@ -99,7 +99,7 @@ On the paper-session detail page:
 3. Leave the poll interval at `750 ms` unless you have a reason to change it.
 4. Leave **Reset Cursor** off for a new session. Enable it only when deliberately
    rerunning an existing session from the beginning.
-5. Click **Start Runner**.
+5. Click **Start historical replay**.
 
 The session should show `running`, runner health `healthy`, and policy mode
 `shadow`. Bars, policy decisions, and scorecard counters will advance. Shadow
@@ -117,7 +117,7 @@ The names are similar, but they serve different purposes.
   status says they should run.
 
 The candidate page's **Start Paper Bot** button changes handoff status. The
-paper-session page's **Start Runner** button actually queues historical candle
+paper-session page's **Start historical replay** button actually queues historical candle
 processing. A new session created from a running bot handoff is ready and idle
 until explicitly started.
 
@@ -185,7 +185,7 @@ Refresh the list after changing a session if its card has not updated yet.
 Start, pause, stop, fail/reopen, and kill-switch controls save session status,
 runner intent, lease changes, and audit records together. A failed request leaves
 the previous state intact. Setting status to `running` applies the same safety
-guards as **Start Runner** and resumes the saved window and cursor. Pause and
+guards as **Start historical replay** and resumes the saved window and cursor. Pause and
 stop retain the paper position and resting orders. Resetting the kill switch
 leaves the session inactive until an explicit start.
 
@@ -257,7 +257,7 @@ kill switch. Those controls remain in the application/API safety boundary.
 
 Confirm FastAPI is running on port 8000 and TimescaleDB is healthy.
 
-### Start Runner is disabled or rejected
+### Start historical replay is disabled or rejected
 
 Confirm that:
 
