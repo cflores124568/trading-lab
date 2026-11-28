@@ -1,5 +1,5 @@
 import { A, useParams } from "@solidjs/router";
-import { batch, createEffect, createMemo, createResource, createSignal, For, Show } from "solid-js";
+import { batch, createEffect, createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import AppShell from "../../components/AppShell";
 import FirmLogo from "../../components/FirmLogo";
 import { firmLogoSrc } from "../../utils/firmLogo";
@@ -35,23 +35,6 @@ const PAPER_POLICY_MODES: PaperPolicyMode[] = [
 
 function describeStatus(status: string): string {
   return status.replace(/_/g, " ");
-}
-
-function statusTone(status: string): string {
-  switch (status) {
-    case "running":
-      return "border-amber-700 bg-amber-950/40 text-amber-200";
-    case "ready":
-      return "border-green-700 bg-green-950/40 text-green-200";
-    case "paused":
-      return "border-white/10 bg-white/[0.04] text-stone-200";
-    case "stopped":
-      return "border-white/8 bg-white/[0.03] text-stone-300";
-    case "failed":
-      return "border-red-700 bg-red-950/40 text-red-200";
-    default:
-      return "border-violet-700 bg-violet-950/40 text-violet-200";
-  }
 }
 
 function formatTimestamp(value?: string | null): string {
@@ -532,6 +515,40 @@ export default function PaperSessionDetailPage() {
   const pendingPolicyDecision = createMemo(() =>
     policyDecisionFromUnknown(runnerState().pending_decision),
   );
+  const replayRunning = createMemo(() => runnerState().mode === "running" && session()?.status === "running");
+  const blockedDecision = createMemo(() => runnerState().mode === "paused" && lastPolicyDecision()?.status === "blocked");
+  const replayStatus = createMemo(() => {
+    if (killSwitchEngaged()) return "Kill switch engaged";
+    if (pendingPolicyDecision()) return "Approval needed";
+    if (blockedDecision()) return "Risk check blocked";
+    if (runnerState().mode === "failed" || session()?.status === "failed") return "Replay failed";
+    if (runnerState().mode === "completed") return "Replay complete";
+    if (replayRunning()) return "Running";
+    if (session()?.status === "running") return "Runner idle";
+    return describeStatus(session()?.status ?? "idle");
+  });
+  const [refreshDelayed, setRefreshDelayed] = createSignal(false);
+  createEffect(() => {
+    const id = paperSessionId();
+    if (!replayRunning() || busyAction()) return;
+    let cancelled = false;
+    let timer: number;
+    const refresh = async () => {
+      if (!document.hidden) {
+        try {
+          const next = await fetchPaperSession(id);
+          if (cancelled) return;
+          mutateSession(next);
+          setRefreshDelayed(false);
+        } catch {
+          if (!cancelled) setRefreshDelayed(true);
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(refresh, 5000);
+    };
+    timer = window.setTimeout(refresh, 5000);
+    onCleanup(() => { cancelled = true; window.clearTimeout(timer); });
+  });
   const policyDecisions = createMemo(() => {
     const byId = new Map<string, PaperPolicyDecision>();
     for (const event of events() ?? []) {
@@ -565,19 +582,14 @@ export default function PaperSessionDetailPage() {
     });
   });
 
-  createEffect(() => {
-    const state = runnerState();
-    setRunnerStartDate(isoToLocalInputValue(stringFromUnknown(state.start_date)));
-    setRunnerEndDate(isoToLocalInputValue(stringFromUnknown(state.end_date)));
-    const poll = numberFromUnknown(state.poll_interval_ms);
-    if (poll && poll > 0) {
-      setRunnerPollInterval(String(Math.round(poll)));
-    }
-    const policyMode = state.policy_mode;
-    if (isPaperPolicyMode(policyMode)) {
-      setRunnerPolicyMode(policyMode);
-    }
-  });
+  // Refreshing a replay snapshot must preserve edits to the next run's settings.
+  const savedStart = createMemo(() => stringFromUnknown(runnerState().start_date));
+  const savedEnd = createMemo(() => stringFromUnknown(runnerState().end_date));
+  const savedInterval = createMemo(() => numberFromUnknown(runnerState().poll_interval_ms));
+  createEffect(() => setRunnerStartDate(isoToLocalInputValue(savedStart())));
+  createEffect(() => setRunnerEndDate(isoToLocalInputValue(savedEnd())));
+  createEffect(() => setRunnerPollInterval(String(savedInterval() ?? 750)));
+  createEffect(() => setRunnerPolicyMode(activePolicyMode()));
 
   const runSessionAction = async (key: string, work: () => Promise<void>) => {
     batch(() => {
@@ -814,29 +826,49 @@ export default function PaperSessionDetailPage() {
             <section class="app-panel app-panel-section space-y-5">
               <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                 <div class="space-y-3">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <p class="app-kicker">Runtime Status</p>
-                    <span
-                      class={`rounded-sm border px-2.5 py-1 text-xs font-medium uppercase tracking-[0.18em] ${statusTone(
-                        entry().status,
-                      )}`}
-                    >
-                      {describeStatus(entry().status)}
+                  <div class="flex flex-wrap items-center gap-3">
+                    <h2 class="text-xl font-semibold tracking-tight text-stone-100">{entry().symbol} replay</h2>
+                    <span role="status" class="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/[0.035] px-2.5 py-1 text-xs font-medium capitalize text-stone-200">
+                      <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full" classList={{
+                        "bg-amber-400": Boolean(pendingPolicyDecision() || blockedDecision() || killSwitchEngaged()),
+                        "bg-emerald-400": replayStatus() === "Running",
+                        "bg-stone-400": !pendingPolicyDecision() && !blockedDecision() && !killSwitchEngaged() && !replayRunning(),
+                      }} />
+                      {replayStatus()}
                     </span>
                   </div>
+                  <p class="text-sm text-stone-300">Historical {entry().interval} bars · {policyModeLabel(activePolicyMode())} · Simulated account</p>
                   <p class="text-sm text-stone-400">
-                    {entry().symbol} {entry().interval} · {entry().strategy_type.replace(/_/g, " ")}
+                    {stringFromUnknown(runnerState().last_error) || pendingPolicyDecision()?.rationale ||
+                      (blockedDecision() && lastPolicyDecision()?.risk_assessment?.violations?.[0]) ||
+                      lastPolicyDecision()?.rationale || "No policy decision recorded yet."}
                   </p>
-                  <p class="text-xs text-stone-500">{formatParams(entry().strategy_params)}</p>
+                  <p class="app-data text-xs text-stone-400">
+                    {numberFromUnknown(runnerState().bars_processed) ?? 0} bars processed
+                    <Show when={entry().last_bar_time}>{(time) => <> · Market time {new Date(time()).toLocaleString(undefined, { timeZone: "UTC", timeZoneName: "short" })}</>}</Show>
+                  </p>
+                  <Show when={refreshDelayed() && replayRunning()}><p role="status" class="text-xs text-amber-200">Update delayed. Showing the last received status.</p></Show>
                 </div>
-
-                <div class="rounded-md border border-stone-800 bg-stone-950/60 px-4 py-4 text-sm text-stone-300">
-                  <p>Created by {entry().created_by}</p>
-                  <p class="mt-1 text-stone-500">{formatTimestamp(entry().created_at)}</p>
-                  <p class="mt-3">Last event: {formatTimestamp(entry().last_event_at)}</p>
-                  <p class="mt-1 text-stone-500">Last bar: {formatTimestamp(entry().last_bar_time)}</p>
+                <div class="shrink-0">
+                  <Show when={pendingPolicyDecision()} fallback={
+                    <Show when={blockedDecision()} fallback={
+                      <Show when={replayRunning()}>
+                        <button class="app-button-secondary" disabled={busyAction() !== null} onClick={handleRunnerPause}>Pause replay</button>
+                      </Show>
+                    }>
+                      <a class="app-button-secondary" href="#paper-decision-trace">View blocked decision</a>
+                    </Show>
+                  }>
+                    <a class="app-button-primary" href="#paper-approval">Review proposed order</a>
+                  </Show>
                 </div>
               </div>
+              <details class="border-t border-white/10 pt-3 text-xs text-stone-400">
+                <summary class="cursor-pointer py-1">Session details</summary>
+                <p class="mt-2">{describeStatus(entry().strategy_type)} · {formatParams(entry().strategy_params)}</p>
+                <p class="mt-1">Created by {entry().created_by} · {formatTimestamp(entry().created_at)}</p>
+                <p class="mt-1">Last event {formatTimestamp(entry().last_event_at)}</p>
+              </details>
 
               <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
                 <div class="rounded-md border border-stone-800 bg-stone-950/60 px-4 py-3">
@@ -903,7 +935,7 @@ export default function PaperSessionDetailPage() {
 
                   <div class="rounded-md border border-stone-800 bg-stone-950/60 px-4 py-4 space-y-4">
                     <div class="flex flex-wrap items-center gap-2">
-                      <p class="text-sm font-medium text-stone-100">Historical Runner (Phase 3C)</p>
+                      <p class="text-sm font-medium text-stone-100">Historical replay</p>
                       <span
                         class={`rounded-sm border px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.18em] ${runnerModeTone(
                           stringFromUnknown(runnerState().mode),
@@ -1057,7 +1089,7 @@ export default function PaperSessionDetailPage() {
 
                     <Show when={pendingPolicyDecision()}>
                       {(pending) => (
-                        <div class="rounded-md border border-amber-700 bg-amber-950/30 px-4 py-4">
+                        <div id="paper-approval" tabindex="-1" class="scroll-mt-5 rounded-md border border-amber-700 bg-amber-950/30 px-4 py-4">
                           <div class="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
                             <div>
                               <div class="flex flex-wrap items-center gap-2">
@@ -1170,7 +1202,7 @@ export default function PaperSessionDetailPage() {
                         onClick={handleRunnerStart}
                         class="rounded-sm bg-stone-100 px-4 py-2 text-sm font-semibold text-stone-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:bg-stone-800 disabled:text-stone-500"
                       >
-                        {busyAction() === "runner-start" ? "Starting..." : "Start Runner"}
+                        {busyAction() === "runner-start" ? "Starting..." : "Start historical replay"}
                       </button>
                       <button
                         type="button"
@@ -1209,7 +1241,7 @@ export default function PaperSessionDetailPage() {
                     </div>
                   </div>
 
-                  <div class="rounded-md border border-stone-800 bg-stone-950/60">
+                  <div id="paper-decision-trace" tabindex="-1" class="scroll-mt-5 rounded-md border border-stone-800 bg-stone-950/60">
                     <div class="flex flex-col gap-2 border-b border-stone-800 px-4 py-4 md:flex-row md:items-end md:justify-between">
                       <div>
                         <p class="app-kicker">Decision Trace</p>
