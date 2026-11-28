@@ -77,14 +77,16 @@ is worth reviewing further.
 
 On the candidate detail page:
 
-1. Find **Paper Handoff Stub**.
+1. Find **Paper trading setup**. The empty **Paper Sessions** page links here
+   directly with **Continue paper setup** once a candidate exists.
 2. Click **Create Paper Bot Draft**.
-3. Click **Mark Ready**.
+3. Click **Mark paper bot ready**.
 4. Click **Create Paper Session**.
 
-Mark the draft ready before creating the session. A session created from a
-draft remains in `draft` and cannot start until it is moved to `ready` or
-`paused`.
+Mark the paper bot ready before creating the session. A session created from a
+draft bot remains in `draft` and cannot start until you click **Mark session
+ready** on the session page. The paper bot and the paper session each have
+their own ready state.
 
 Trading Lab currently allows one durable paper session per candidate. If a
 session already exists, the page shows **Open Paper Session** instead of
@@ -99,11 +101,13 @@ On the paper-session detail page:
 3. Leave the poll interval at `750 ms` unless you have a reason to change it.
 4. Leave **Reset Cursor** off for a new session. Enable it only when deliberately
    rerunning an existing session from the beginning.
-5. Click **Start historical replay**.
+5. Check the window, mode, and cursor shown beside the button, then click
+   **Start historical replay**.
 
-The session should show `running`, runner health `healthy`, and policy mode
-`shadow`. Bars, policy decisions, and scorecard counters will advance. Shadow
-decisions never execute paper orders.
+The session shows `Queued` until the paper worker processes the first candle,
+then `Running` with runner health `healthy` and policy mode `shadow`. Bars,
+policy decisions, and scorecard counters will advance. Shadow decisions never
+execute paper orders.
 
 ## Paper bot versus paper session
 
@@ -116,10 +120,11 @@ The names are similar, but they serve different purposes.
 - **Paper worker:** the background process that advances sessions whose durable
   status says they should run.
 
-The candidate page's **Start Paper Bot** button changes handoff status. The
-paper-session page's **Start historical replay** button actually queues historical candle
-processing. A new session created from a running bot handoff is ready and idle
-until explicitly started.
+The candidate page's **Mark paper bot running** and **Mark paper bot stopped**
+buttons only change handoff status. The paper-session page's **Start historical
+replay** button queues historical candle processing with the window and mode
+shown beside it. A new session created from a running bot handoff is ready and
+idle until explicitly started.
 
 ## Policy modes
 
@@ -184,8 +189,11 @@ Refresh the list after changing a session if its card has not updated yet.
 
 Start, pause, stop, fail/reopen, and kill-switch controls save session status,
 runner intent, lease changes, and audit records together. A failed request leaves
-the previous state intact. Setting status to `running` applies the same safety
-guards as **Start historical replay** and resumes the saved window and cursor. Pause and
+the previous state intact. **Start with saved settings** and **Resume with saved
+settings** set status to `running`: they apply the same safety guards as **Start
+historical replay** but use the saved window, policy mode, and cursor, ignoring
+unsaved edits in the replay form. New sessions save `autonomous_paper` until a
+replay is started in another mode. Pause and
 stop retain the paper position and resting orders. Resetting the kill switch
 leaves the session inactive until an explicit start.
 
