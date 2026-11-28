@@ -1,11 +1,17 @@
 import { A } from "@solidjs/router";
-import { createResource, createSignal, For, Show } from "solid-js";
-import { ArrowRight, CandlestickChart, Play } from "lucide-solid";
+import { createMemo, createResource, createSignal, For, Match, Show, Switch } from "solid-js";
+import { ArrowRight, Beaker, CandlestickChart, ListChecks, Play, Plus } from "lucide-solid";
 import AppShell from "../../components/AppShell";
+import DataLoadError from "../../components/DataLoadError";
 import PaperReplaySample from "../../components/PaperReplaySample";
 import EmptyState from "../../components/EmptyState";
 import WorkspaceContextBadge from "../../components/workspace/WorkspaceContextBadge";
-import { fetchPaperSessions } from "../../services/api";
+import { fetchCandidates, fetchExperiments, fetchPaperSessions } from "../../services/api";
+import {
+  resolvePaperSetup,
+  type PaperSetupStep,
+  type PaperSetupStepKind,
+} from "../../services/paperSetup";
 
 function describeStatus(status: string): string {
   return status.replace(/_/g, " ");
@@ -92,9 +98,98 @@ function formatRunnerParity(value?: boolean | null): string {
   return "n/a";
 }
 
+function setupStepIcon(kind: PaperSetupStepKind) {
+  switch (kind) {
+    case "continue_setup":
+      return <ListChecks size={15} />;
+    case "create_experiment":
+      return <Plus size={15} />;
+    default:
+      return <Beaker size={15} />;
+  }
+}
+
+// One choice renders as the primary button; several render as a short list
+// under the same label so the user picks which candidate or experiment to open.
+function PaperSetupAction(props: { step: PaperSetupStep }) {
+  return (
+    <Show
+      when={props.step.choices.length === 1 ? props.step.choices[0] : null}
+      fallback={
+        <div class="space-y-2">
+          <p class="flex items-center gap-2 text-sm font-semibold text-stone-100">
+            {setupStepIcon(props.step.kind)}
+            {props.step.label}
+          </p>
+          <For each={props.step.choices}>
+            {(choice) => (
+              <A
+                href={choice.href}
+                class="app-subpanel app-panel-interactive flex items-center justify-between gap-3 px-3 py-2.5"
+              >
+                <span class="min-w-0">
+                  <span class="block truncate text-sm font-medium text-stone-100">{choice.label}</span>
+                  <span class="mt-0.5 block truncate text-xs text-stone-500">{choice.detail}</span>
+                </span>
+                <ArrowRight size={14} class="shrink-0 text-stone-500" />
+              </A>
+            )}
+          </For>
+          <Show when={props.step.totalChoices > props.step.choices.length && props.step.overflowHref}>
+            {(href) => (
+              <A href={href()} class="block text-xs text-stone-400 transition-colors hover:text-stone-200">
+                View all {props.step.totalChoices}
+              </A>
+            )}
+          </Show>
+        </div>
+      }
+    >
+      {(choice) => (
+        <A href={choice().href} class="app-button-primary gap-2">
+          {setupStepIcon(props.step.kind)}
+          {props.step.label}
+          <ArrowRight size={15} />
+        </A>
+      )}
+    </Show>
+  );
+}
+
 export default function PaperSessionListPage() {
   const [sessions, { refetch }] = createResource(fetchPaperSessions);
   const [showSample, setShowSample] = createSignal(false);
+  const sessionsEmpty = () =>
+    !sessions.loading && !sessions.error && (sessions() ?? []).length === 0;
+
+  // Setup progress only matters for an empty account, so returning users never
+  // make these two list calls.
+  const [candidates, { refetch: refetchCandidates }] = createResource(sessionsEmpty, () =>
+    fetchCandidates(),
+  );
+  const [experiments, { refetch: refetchExperiments }] = createResource(sessionsEmpty, () =>
+    fetchExperiments(),
+  );
+  const setup = createMemo(() =>
+    resolvePaperSetup(
+      {
+        value: candidates.loading || candidates.error ? undefined : candidates(),
+        error: candidates.error,
+      },
+      {
+        value: experiments.loading || experiments.error ? undefined : experiments(),
+        error: experiments.error,
+      },
+    ),
+  );
+  const setupStep = () => {
+    const current = setup();
+    return current.status === "ready" ? current.step : null;
+  };
+  const setupError = () => {
+    const current = setup();
+    return current.status === "error" ? current : null;
+  };
 
   return (
     <AppShell
@@ -128,16 +223,47 @@ export default function PaperSessionListPage() {
                 <div class="space-y-4">
                   <EmptyState
                     icon={<CandlestickChart size={18} />}
-                    title="Your first paper session"
-                    description="Choose a strategy and replay it on historical market data with simulated money."
+                    title="Set up paper trading"
+                    description={
+                      <>
+                        <p>Choose a strategy and replay it on historical market data with simulated money.</p>
+                        <Show when={setupStep()}>
+                          {(step) => <p class="mt-3 text-stone-300">{step().hint}</p>}
+                        </Show>
+                        <Show when={setupError()}>
+                          {(failure) => (
+                            <div class="mt-4">
+                              <DataLoadError
+                                title="Couldn't check your setup progress"
+                                error={failure().error}
+                                onRetry={
+                                  failure().source === "candidates" ? refetchCandidates : refetchExperiments
+                                }
+                              />
+                            </div>
+                          )}
+                        </Show>
+                      </>
+                    }
                     actions={
                       <>
-                        <A href="/candidates" class="app-button-primary gap-2">
-                          Set up paper trading <ArrowRight size={15} />
-                        </A>
+                        <Switch>
+                          <Match when={setupStep()}>
+                            {(step) => <PaperSetupAction step={step()} />}
+                          </Match>
+                          <Match when={setup().status === "loading"}>
+                            <div role="status" aria-label="Checking setup progress" class="app-skeleton h-10" />
+                          </Match>
+                        </Switch>
                         <button class="app-button-secondary gap-2" aria-expanded={showSample()} onClick={() => setShowSample(!showSample())}>
                           <Play size={14} /> {showSample() ? "Close sample replay" : "Explore a sample replay"}
                         </button>
+                        <A
+                          href="/paper-sessions/guide"
+                          class="mt-1 text-center text-xs text-stone-400 transition-colors hover:text-stone-200 hover:underline"
+                        >
+                          Read the paper trading guide
+                        </A>
                       </>
                     }
                   />
