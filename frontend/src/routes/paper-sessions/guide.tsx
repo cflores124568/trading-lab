@@ -3,9 +3,9 @@ import AppShell from "../../components/AppShell";
 
 const steps = [
   ["1", "Run an experiment", "Use Experiments to test a strategy configuration, then promote the run you want to evaluate."],
-  ["2", "Prepare the candidate", "Open the promoted candidate, create its paper-bot draft, and mark the draft ready."],
+  ["2", "Prepare the candidate", "Open the promoted candidate's Paper trading setup, create its paper-bot draft, and mark the paper bot ready."],
   ["3", "Create the session", "Create the candidate's one durable paper session and open its runtime page."],
-  ["4", "Start in Shadow", "Select Shadow, choose a historical date window, and start the runner without executing proposed orders."],
+  ["4", "Start in Shadow", "Select Shadow, choose a historical date window, and click Start historical replay. Proposed orders are recorded, not executed."],
 ] as const;
 
 const modes = [

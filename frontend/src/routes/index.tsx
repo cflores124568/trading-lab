@@ -1,6 +1,7 @@
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import { batch, createEffect, createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { createChartLinks } from "../services/chartLinks";
 import AppShell from "../components/AppShell";
 import WorkspaceGrid from "../components/workspace/WorkspaceGrid";
 import WorkspaceToolbar from "../components/workspace/WorkspaceToolbar";
@@ -14,8 +15,11 @@ import {
   normalizeWorkspaceName,
   MAX_WORKSPACE_PANELS,
   reconcileWorkspaceLayout,
+  visibleWorkspacePanels,
   WORKSPACE_PRESET_OPTIONS,
+  type ChartPanelConfig,
   type ChartPanelQuery,
+  type SavedWorkspace,
   type WorkspaceLayout,
   type WorkspacePreset,
 } from "../components/workspace/chartPanelTypes";
@@ -31,6 +35,9 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const location = useLocation();
   const [workspace, setWorkspace] = createStore(loadWorkspaceCollectionState());
+  const links = createChartLinks();
+  const [linked, setLinked] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
   const [launchNotice, setLaunchNotice] = createSignal<string | null>(null);
   let hydratedLaunchSearch: string | null = null;
   const activeWorkspaceIndex = createMemo(() => {
@@ -45,6 +52,21 @@ export default function Dashboard() {
     const currentWorkspace = activeWorkspace();
     return currentWorkspace.presets[currentWorkspace.selectedPreset];
   });
+  const view = () => activeWorkspace().viewPreset ?? activeWorkspace().selectedPreset;
+  const activePanel = () => activePresetState().panels.find((p) => p.id === activeWorkspace().activePanelId) ?? activePresetState().panels[0];
+  const visiblePanels = () => visibleWorkspacePanels(activePresetState().panels, view(), activePanel()?.id, activeWorkspace().splitFirstId);
+  const selectPanel = (id: string) => batch(() => {
+    if (view() === "split") setWorkspace("workspaces", activeWorkspaceIndex(), "splitFirstId", visiblePanels()[0]?.id);
+    setWorkspace("workspaces", activeWorkspaceIndex(), "activePanelId", id);
+  });
+  const replayHref = () => {
+    const query = activePanel()?.query;
+    if (query?.mode !== "historical") return "/replay";
+    const params = new URLSearchParams({ workspaceId: activeWorkspace().id, symbol: query.symbol, interval: query.interval });
+    if (query.startDate) params.set("start", query.startDate);
+    if (query.endDate) params.set("end", query.endDate);
+    return "/replay?" + params;
+  };
   const canAddChart = createMemo(() => activePresetState().panels.length < MAX_WORKSPACE_PANELS);
   const canDeleteWorkspace = createMemo(() => workspace.workspaces.length > 1);
   const handleWorkspaceChange = (workspaceId: string) => {
@@ -83,12 +105,27 @@ export default function Dashboard() {
     });
   };
 
+  const [removed, setRemoved] = createSignal<{ item: SavedWorkspace; index: number; defaultFallback?: string }>();
+  const undoRemoval = () => {
+    const last = removed();
+    if (!last) return;
+    const items = [...workspace.workspaces];
+    items.splice(last.index, 0, last.item);
+    batch(() => {
+      setWorkspace("workspaces", items);
+      setWorkspace("selectedWorkspaceId", last.item.id);
+      if (last.defaultFallback === workspace.defaultWorkspaceId) setWorkspace("defaultWorkspaceId", last.item.id);
+      setRemoved(undefined);
+    });
+  };
   const handleDeleteWorkspace = () => {
     if (workspace.workspaces.length <= 1) {
       return;
     }
 
     const workspaceIndex = activeWorkspaceIndex();
+    const item = workspace.workspaces[workspaceIndex];
+    const wasDefault = item.id === workspace.defaultWorkspaceId;
     const nextWorkspaces = workspace.workspaces.filter((_, index) => index !== workspaceIndex);
     const fallbackWorkspace =
       nextWorkspaces[workspaceIndex] ??
@@ -96,16 +133,27 @@ export default function Dashboard() {
       nextWorkspaces[0];
 
     batch(() => {
+      setRemoved({ item: JSON.parse(JSON.stringify(item)), index: workspaceIndex, defaultFallback: wasDefault ? fallbackWorkspace.id : undefined });
       setWorkspace("workspaces", nextWorkspaces);
       setWorkspace("selectedWorkspaceId", fallbackWorkspace.id);
-      if (workspace.defaultWorkspaceId === workspace.workspaces[workspaceIndex].id) {
+      if (wasDefault) {
         setWorkspace("defaultWorkspaceId", fallbackWorkspace.id);
       }
     });
   };
 
   const handlePresetChange = (nextPreset: WorkspacePreset) => {
-    setWorkspace("workspaces", activeWorkspaceIndex(), "selectedPreset", nextPreset);
+    const index = activeWorkspaceIndex();
+    const set = activeWorkspace().selectedPreset;
+    const panels = [...activePresetState().panels];
+    const minimum = nextPreset === "split" ? 2 : 1;
+    batch(() => {
+      if (panels.length < minimum) {
+        while (panels.length < minimum) panels.push(createWorkspacePanel("grid", panels.length));
+        setWorkspace("workspaces", index, "presets", set, "panels", panels);
+      }
+      setWorkspace("workspaces", index, "viewPreset", nextPreset);
+    });
   };
 
   const handlePanelQueryChange = (panelId: string, nextQuery: ChartPanelQuery) => {
@@ -190,6 +238,8 @@ export default function Dashboard() {
     );
 
     batch(() => {
+      selectPanel(duplicatePanel.id);
+      setWorkspace("workspaces", workspaceIndex, "viewPreset", "grid");
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "panels", nextPanels);
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "layout", nextLayout);
     });
@@ -197,19 +247,7 @@ export default function Dashboard() {
 
   const handleLayoutChange = (nextLayout: WorkspaceLayout) => {
     const workspaceIndex = activeWorkspaceIndex();
-    const preset = workspace.workspaces[workspaceIndex].selectedPreset;
-    setWorkspace(
-      "workspaces",
-      workspaceIndex,
-      "presets",
-      preset,
-      "layout",
-      reconcileWorkspaceLayout(
-        preset,
-        nextLayout,
-        workspace.workspaces[workspaceIndex].presets[preset].panels.length,
-      ),
-    );
+    setWorkspace("workspaces", workspaceIndex, "presets", view(), "layout", nextLayout);
   };
 
   const handleAddChart = () => {
@@ -229,8 +267,32 @@ export default function Dashboard() {
     );
 
     batch(() => {
+      selectPanel(nextPanels[nextPanels.length - 1].id);
+      setWorkspace("workspaces", workspaceIndex, "viewPreset", "grid");
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "panels", nextPanels);
       setWorkspace("workspaces", workspaceIndex, "presets", preset, "layout", nextLayout);
+    });
+  };
+
+  const [removedChart, setRemovedChart] = createSignal<{
+    workspaceId: string;
+    preset: WorkspacePreset;
+    panel: ChartPanelConfig;
+    index: number;
+  }>();
+  const undoChartRemoval = () => {
+    const last = removedChart();
+    if (!last || !canAddChart() || last.workspaceId !== activeWorkspace().id ||
+        last.preset !== activeWorkspace().selectedPreset) return;
+    const panels = [...activePresetState().panels];
+    panels.splice(last.index, 0, last.panel);
+    const index = activeWorkspaceIndex();
+    const layout = reconcileWorkspaceLayout(last.preset, activePresetState().layout, panels.length);
+    batch(() => {
+      setWorkspace("workspaces", index, "presets", last.preset, "panels", panels);
+      setWorkspace("workspaces", index, "presets", last.preset, "layout", layout);
+      setWorkspace("workspaces", index, "activePanelId", last.panel.id);
+      setRemovedChart(undefined);
     });
   };
 
@@ -243,6 +305,9 @@ export default function Dashboard() {
       return;
     }
 
+    const index = currentPanels.findIndex((panel) => panel.id === panelId);
+    if (index < 0) return;
+    setRemovedChart({ workspaceId: activeWorkspace().id, preset, panel: currentPanels[index], index });
     const nextPanels = currentPanels.filter((panel) => panel.id !== panelId);
     const nextLayout = reconcileWorkspaceLayout(
       preset,
@@ -294,7 +359,7 @@ export default function Dashboard() {
   });
 
   createEffect(() => {
-    saveWorkspaceCollectionState(normalizeWorkspaceCollectionState(workspace));
+    setSaved(saveWorkspaceCollectionState(normalizeWorkspaceCollectionState(workspace)));
   });
 
   return (
@@ -305,10 +370,10 @@ export default function Dashboard() {
       actions={
         <>
           <A
-            href="/replay"
+            href={replayHref()}
             class="app-button-primary rounded-xl"
           >
-            Open Replay Lab
+            {activePanel()?.query.mode === "historical" ? `Replay this ${activePanel().query.symbol} window` : "Open Replay Lab"}
           </A>
           <A
             href="/replay-sessions"
@@ -325,6 +390,16 @@ export default function Dashboard() {
         </>
       }
     >
+      {removed() && <div class="flex items-center gap-4 rounded-md border border-white/10 px-4 py-2 text-sm">
+        <span role="status">Removed {removed()!.item.name}.</span>
+        <button class="app-button-compact-secondary" onClick={undoRemoval}>Undo</button>
+      </div>}
+      {removedChart()?.workspaceId === activeWorkspace().id && removedChart()?.preset === activeWorkspace().selectedPreset && canAddChart() && (
+        <div class="flex items-center gap-4 rounded-md border border-white/10 px-4 py-2 text-sm">
+          <span role="status">Removed {removedChart()!.panel.query.symbol} · {removedChart()!.panel.query.interval}</span>
+          <button class="app-button-compact-secondary" onClick={undoChartRemoval}>Undo chart removal</button>
+        </div>
+      )}
       {launchNotice() ? (
         <div class="rounded-2xl border border-green-700/70 bg-green-950/70 px-4 py-3 text-sm text-green-200 shadow-[0_12px_30px_rgba(0,0,0,0.2)]">
           {launchNotice()}
@@ -342,9 +417,16 @@ export default function Dashboard() {
                 id: candidate.id,
                 name: candidate.name,
               }))}
-              preset={activeWorkspace().selectedPreset}
+              preset={view()}
+              legacySet={activeWorkspace().legacyChartSets ? activeWorkspace().selectedPreset : undefined}
+              onLegacySetChange={(set) => batch(() => {
+                setWorkspace("workspaces", activeWorkspaceIndex(), "selectedPreset", set);
+                setWorkspace("workspaces", activeWorkspaceIndex(), "viewPreset", set);
+              })}
               options={WORKSPACE_PRESET_OPTIONS}
-              panelCount={activePresetState().panels.length}
+              linked={linked()}
+              onToggleLinks={() => setLinked(!linked())}
+              saved={saved()}
               canAddChart={canAddChart()}
               canDeleteWorkspace={canDeleteWorkspace()}
               onWorkspaceChange={handleWorkspaceChange}
@@ -357,9 +439,13 @@ export default function Dashboard() {
             />
             <div class="min-h-0 flex-1">
               <WorkspaceGrid
-                preset={activeWorkspace().selectedPreset}
+                links={linked() ? links : undefined}
+                preset={view()}
                 panels={activePresetState().panels}
-                layout={activePresetState().layout}
+                visibleIds={visiblePanels().map((panel) => panel.id)}
+                activeId={activePanel().id}
+                onSelect={selectPanel}
+                layout={activeWorkspace().presets[view()].layout}
                 onLayoutChange={handleLayoutChange}
                 onPanelTitleChange={handlePanelTitleChange}
                 onPanelQueryChange={handlePanelQueryChange}

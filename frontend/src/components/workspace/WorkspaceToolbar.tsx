@@ -1,5 +1,5 @@
 import { createEffect, createSignal } from "solid-js";
-import { CopyPlus, Plus, Star, Trash2, SlidersHorizontal } from "lucide-solid";
+import { Link2, CopyPlus, Plus, Star, Trash2, SlidersHorizontal } from "lucide-solid";
 import {
   MAX_WORKSPACE_NAME_LENGTH,
   normalizeWorkspaceName,
@@ -20,7 +20,11 @@ interface Props {
   workspaces: WorkspaceOption[];
   preset: WorkspacePreset;
   options: WorkspacePresetOption[];
-  panelCount: number;
+  legacySet?: WorkspacePreset;
+  onLegacySetChange: (set: WorkspacePreset) => void;
+  linked: boolean;
+  onToggleLinks: () => void;
+  saved: boolean;
   canAddChart: boolean;
   canDeleteWorkspace: boolean;
   onWorkspaceChange: (workspaceId: string) => void;
@@ -98,8 +102,16 @@ export default function WorkspaceToolbar(props: Props) {
             ))}
           </div>
         </div>
-        <div class="flex items-center gap-2">
-          <span class="hidden text-xs text-stone-400 sm:block">{props.panelCount} charts · Auto-saved</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span role="status" class={props.saved ? "hidden text-xs text-stone-400 sm:block" : "text-xs text-amber-200"}>
+            {props.saved ? "Saved in this browser" : "Changes couldn’t be saved"}
+          </span>
+          <button type="button" aria-pressed={props.linked} aria-label="Link charts"
+            title="Sync crosshairs, pan and zoom across visible charts by market time"
+            class="app-button-compact-secondary gap-1.5 aria-pressed:border-stone-400 aria-pressed:bg-stone-800"
+            onClick={props.onToggleLinks}>
+            <Link2 size={14} aria-hidden="true" /> {props.linked ? "Charts linked" : "Link charts"}
+          </button>
           <button type="button" class="app-button-compact-secondary gap-1.5" onClick={props.onAddChart} disabled={!props.canAddChart}>
             <Plus size={14} /> Add chart
           </button>
@@ -107,7 +119,13 @@ export default function WorkspaceToolbar(props: Props) {
       </div>
       <details class="workspace-settings">
         <summary class="inline-flex items-center gap-1.5 py-2 text-xs text-stone-400"><SlidersHorizontal size={13} /> Manage workspace</summary>
+        <p class="py-2 text-xs text-stone-400">New setups use the default workspace unless you select another.</p>
         <div class="flex flex-wrap items-end gap-3 border-t border-white/10 pt-3 pb-2">
+          {props.legacySet && <label class="text-xs text-stone-400">Saved chart set
+            <select class={field} value={props.legacySet} onChange={(e) => props.onLegacySetChange(e.currentTarget.value as WorkspacePreset)}>
+              <option value="focus">Original focus set</option><option value="split">Original split set</option><option value="grid">Original grid set</option>
+            </select>
+          </label>}
           <label class="min-w-0 flex-1 text-xs text-stone-400">Workspace name
             <input class={field} value={nameDraft()} maxLength={MAX_WORKSPACE_NAME_LENGTH}
               onInput={(event) => setNameDraft(event.currentTarget.value)} onBlur={commitWorkspaceName}
@@ -116,7 +134,7 @@ export default function WorkspaceToolbar(props: Props) {
                 if (event.key === "Escape") { setNameDraft(props.workspaceName); event.currentTarget.blur(); }
               }} />
           </label>
-          <button class="app-button-secondary gap-2" onClick={props.onCreateWorkspace}><CopyPlus size={15} /> Save as new</button>
+          <button class="app-button-secondary gap-2" onClick={props.onCreateWorkspace}><CopyPlus size={15} /> Duplicate workspace</button>
           <button class="app-button-secondary gap-2" disabled={props.workspaceId === props.defaultWorkspaceId}
             onClick={() => props.onDefaultWorkspaceChange(props.workspaceId)}><Star size={15} />
             {props.workspaceId === props.defaultWorkspaceId ? "Default workspace" : "Set as default"}

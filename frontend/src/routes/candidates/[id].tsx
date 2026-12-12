@@ -1,6 +1,8 @@
 import { A, useNavigate, useParams } from "@solidjs/router";
 import { batch, createResource, createSignal, For, Show } from "solid-js";
 import AppShell from "../../components/AppShell";
+import { PAPER_SETUP_ANCHOR } from "../../services/paperSetup";
+import { scrollToHashTarget } from "../../utils/scrollToHashTarget";
 import {
   addCandidateNote,
   createCandidatePaperSession,
@@ -86,6 +88,11 @@ function describeStatus(status: CandidateLifecycleStatus): string {
   return status.replace(/_/g, " ");
 }
 
+// Paper setup shows one prominent next step; the rest stay outlined.
+const primaryActionClass = "bg-stone-100 font-semibold text-stone-950 hover:bg-white";
+const secondaryActionClass =
+  "border border-stone-700 font-medium text-stone-100 hover:border-stone-500 hover:bg-stone-900";
+
 function metricCard(label: string, value: string, note: string, tone = "app-surface-muted") {
   return (
     <div class={`rounded-md px-4 py-3 ${tone}`}>
@@ -104,6 +111,7 @@ export default function CandidateDetailPage() {
   const [error, setError] = createSignal<string | null>(null);
   const [busyAction, setBusyAction] = createSignal<string | null>(null);
   const [noteDraft, setNoteDraft] = createSignal("");
+  scrollToHashTarget(PAPER_SETUP_ANCHOR, () => !candidate.error && Boolean(candidate()));
 
   const applyCandidate = (nextCandidate: CandidateResult) => {
     mutate(() => nextCandidate);
@@ -396,12 +404,40 @@ export default function CandidateDetailPage() {
               </div>
 
               <div class="space-y-6">
-                <section class="app-panel app-panel-section space-y-4">
-                  <div class="space-y-2">
-                    <p class="app-kicker">Paper Handoff Stub</p>
-                    <p class="text-sm text-stone-400">
-                      Durable config seam for paper trading.
-                    </p>
+                <section id={PAPER_SETUP_ANCHOR} class="app-panel app-panel-section scroll-mt-28 space-y-4">
+                  <div class="space-y-3">
+                    <p class="app-kicker">Paper trading setup</p>
+                    <ol class="space-y-1.5 text-sm">
+                      <For
+                        each={[
+                          { label: "Create the paper bot draft", done: Boolean(entry().paper_bot) },
+                          {
+                            label: "Mark the paper bot ready",
+                            done: Boolean(entry().paper_bot && entry().paper_bot!.status !== "draft"),
+                          },
+                          {
+                            label: "Create the paper session",
+                            done: Boolean(entry().paper_bot?.paper_session_id),
+                          },
+                          { label: "Start historical replay on the session page", done: false },
+                        ]}
+                      >
+                        {(step, index) => (
+                          <li class="flex items-center gap-3">
+                            <span
+                              class={`app-data inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px] ${
+                                step.done
+                                  ? "border-green-700 bg-green-950/40 text-green-200"
+                                  : "border-white/15 text-stone-400"
+                              }`}
+                            >
+                              {step.done ? "✓" : index() + 1}
+                            </span>
+                            <span class={step.done ? "text-stone-500" : "text-stone-200"}>{step.label}</span>
+                          </li>
+                        )}
+                      </For>
+                    </ol>
                   </div>
                   <Show
                     when={entry().paper_bot}
@@ -466,29 +502,11 @@ export default function CandidateDetailPage() {
                               type="button"
                               disabled={busyAction() === "paper-ready"}
                               onClick={handlePaperReady}
-                              class="rounded-sm border border-stone-700 px-4 py-2 text-sm font-medium text-stone-100 transition-colors hover:border-stone-500 hover:bg-stone-900 disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500"
+                              class={`rounded-sm px-4 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-800 disabled:text-stone-500 ${
+                                paperBot().status === "draft" ? primaryActionClass : secondaryActionClass
+                              }`}
                             >
-                              {busyAction() === "paper-ready" ? "Updating..." : "Mark Ready"}
-                            </button>
-                          </Show>
-                          <Show when={paperBot().status === "ready" || paperBot().status === "stopped"}>
-                            <button
-                              type="button"
-                              disabled={busyAction() === "paper-run"}
-                              onClick={handlePaperRun}
-                              class="rounded-sm bg-stone-100 px-4 py-2 text-sm font-semibold text-stone-950 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:bg-stone-800 disabled:text-stone-500"
-                            >
-                              {busyAction() === "paper-run" ? "Starting..." : "Start Paper Bot"}
-                            </button>
-                          </Show>
-                          <Show when={paperBot().status === "ready" || paperBot().status === "paper_running"}>
-                            <button
-                              type="button"
-                              disabled={busyAction() === "paper-stop"}
-                              onClick={handlePaperStop}
-                              class="rounded-sm border border-red-700 bg-red-950/40 px-4 py-2 text-sm font-medium text-red-200 transition-colors hover:bg-red-950/60 disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500"
-                            >
-                              {busyAction() === "paper-stop" ? "Stopping..." : "Stop / Pause"}
+                              {busyAction() === "paper-ready" ? "Updating..." : "Mark paper bot ready"}
                             </button>
                           </Show>
                           <Show
@@ -498,7 +516,9 @@ export default function CandidateDetailPage() {
                                 type="button"
                                 disabled={busyAction() === "session-create"}
                                 onClick={handleCreatePaperSession}
-                                class="rounded-sm border border-stone-700 px-4 py-2 text-sm font-medium text-stone-100 transition-colors hover:border-stone-500 hover:bg-stone-900 disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500"
+                                class={`rounded-sm px-4 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-800 disabled:text-stone-500 ${
+                                  paperBot().status === "draft" ? secondaryActionClass : primaryActionClass
+                                }`}
                               >
                                 {busyAction() === "session-create"
                                   ? "Creating session..."
@@ -509,13 +529,41 @@ export default function CandidateDetailPage() {
                             {(paperSessionId) => (
                               <A
                                 href={`/paper-sessions/${paperSessionId()}`}
-                                class="rounded-sm border border-stone-700 px-4 py-2 text-sm font-medium text-stone-100 transition-colors hover:border-stone-500 hover:bg-stone-900"
+                                class={`rounded-sm px-4 py-2 text-sm transition-colors ${primaryActionClass}`}
                               >
                                 Open Paper Session
                               </A>
                             )}
                           </Show>
+                          <Show when={paperBot().status === "ready" || paperBot().status === "stopped"}>
+                            <button
+                              type="button"
+                              disabled={busyAction() === "paper-run"}
+                              onClick={handlePaperRun}
+                              class={`rounded-sm px-4 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500 ${secondaryActionClass}`}
+                            >
+                              {busyAction() === "paper-run" ? "Updating..." : "Mark paper bot running"}
+                            </button>
+                          </Show>
+                          <Show when={paperBot().status === "ready" || paperBot().status === "paper_running"}>
+                            <button
+                              type="button"
+                              disabled={busyAction() === "paper-stop"}
+                              onClick={handlePaperStop}
+                              class={`rounded-sm px-4 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:border-stone-800 disabled:bg-stone-900 disabled:text-stone-500 ${secondaryActionClass}`}
+                            >
+                              {busyAction() === "paper-stop" ? "Updating..." : "Mark paper bot stopped"}
+                            </button>
+                          </Show>
                         </div>
+                        <p class="text-xs leading-5 text-stone-500">
+                          Paper bot status is a handoff label. Changing it never processes candles,
+                          and the paper session keeps its own ready state. Historical replay starts
+                          from the session page.
+                          <Show when={paperBot().status === "draft" && !paperBot().paper_session_id}>
+                            {" "}A session created now starts as a draft.
+                          </Show>
+                        </p>
                       </div>
                     )}
                   </Show>

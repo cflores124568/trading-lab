@@ -58,6 +58,10 @@ export interface WorkspacePresetState {
 }
 
 export interface WorkspaceState {
+  viewPreset?: WorkspacePreset;
+  activePanelId?: string;
+  splitFirstId?: string;
+  legacyChartSets?: boolean;
   selectedPreset: WorkspacePreset;
   presets: Record<WorkspacePreset, WorkspacePresetState>;
 }
@@ -197,44 +201,10 @@ function buildPanelTemplates(): Record<WorkspacePreset, Omit<ChartPanelConfig, "
       },
     ],
     grid: [
-      {
-        title: "NQ 5m",
-        query: {
-          mode: "live",
-          symbol: "NQ",
-          interval: "5m",
-          period: "7d",
-        },
-      },
-      {
-        title: "ES 15m",
-        query: {
-          mode: "live",
-          symbol: "ES",
-          interval: "15m",
-          period: "30d",
-        },
-      },
-      {
-        title: "NQ 1h",
-        query: {
-          mode: "historical",
-          symbol: "NQ",
-          interval: "1h",
-          startDate: monthStart,
-          endDate: today,
-        },
-      },
-      {
-        title: "ES 4h",
-        query: {
-          mode: "historical",
-          symbol: "ES",
-          interval: "4h",
-          startDate: quarterStart,
-          endDate: today,
-        },
-      },
+      ...["5m", "15m"].flatMap((interval) => ["NQ", "ES"].map((symbol) => ({
+        title: `${symbol} ${interval}`,
+        query: { mode: "historical" as const, symbol, interval, startDate: "2026-05-04", endDate: "2026-05-05" },
+      }))),
       {
         title: "NQ 1m",
         query: {
@@ -424,8 +394,8 @@ export const WORKSPACE_PRESET_OPTIONS: WorkspacePresetOption[] = [
   },
   {
     value: "grid",
-    label: "4 Charts",
-    description: "The default trading workspace with enough surface area to feel real.",
+    label: "Grid",
+    description: "Show all charts in their saved order.",
   },
 ];
 
@@ -448,6 +418,16 @@ export function getWorkspaceColumnCount(preset: WorkspacePreset, panelCount: num
 export function getWorkspaceRowCount(preset: WorkspacePreset, panelCount: number): number {
   const safeCount = Math.max(1, Math.min(panelCount, MAX_WORKSPACE_PANELS));
   return Math.ceil(safeCount / getWorkspaceColumnCount(preset, safeCount));
+}
+
+export function visibleWorkspacePanels(panels: ChartPanelConfig[], view: WorkspacePreset, activeId?: string, splitFirstId?: string) {
+  if (view === "grid") return panels;
+  const index = Math.max(0, panels.findIndex((panel) => panel.id === activeId));
+  if (view === "focus") return panels.slice(index, index + 1);
+  const anchor = panels.findIndex((panel) => panel.id === splitFirstId);
+  const start = anchor >= 0 && anchor + 1 < panels.length && (index === anchor || index === anchor + 1)
+    ? anchor : Math.min(index - index % 2, Math.max(0, panels.length - 2));
+  return panels.slice(start, start + 2);
 }
 
 export function buildWorkspacePanels(preset: WorkspacePreset): ChartPanelConfig[] {
@@ -503,6 +483,7 @@ export function buildWorkspacePresetState(preset: WorkspacePreset): WorkspacePre
 
 export function buildDefaultWorkspaceState(): WorkspaceState {
   return {
+    viewPreset: "grid",
     selectedPreset: "grid",
     presets: {
       focus: buildWorkspacePresetState("focus"),
@@ -532,6 +513,10 @@ export function normalizePanelTitle(value: unknown, fallback = "Chart"): string 
 
 export function cloneWorkspaceState(state: WorkspaceState): WorkspaceState {
   return {
+    viewPreset: state.viewPreset,
+    activePanelId: state.activePanelId,
+    splitFirstId: state.splitFirstId,
+    legacyChartSets: state.legacyChartSets,
     selectedPreset: state.selectedPreset,
     presets: {
       focus: clonePresetState(state.presets.focus),
@@ -551,8 +536,7 @@ export function buildSavedWorkspace(
   return {
     id: createWorkspaceId(),
     name: normalizeWorkspaceName(name),
-    selectedPreset: nextState.selectedPreset,
-    presets: nextState.presets,
+    ...nextState,
     accountProfile: normalizeWorkspaceAccountProfile(accountProfile),
   };
 }
@@ -632,10 +616,9 @@ function normalizePanels(value: unknown, preset: WorkspacePreset): ChartPanelCon
     return templates;
   }
 
-  // Old saves can carry extra panels from earlier layouts, so we only keep the
-  // preset's canonical slots here and let the current template fill any gaps.
-  return templates.map((template, index) => {
-    const candidate = value[index];
+  const seen = new Set<string>();
+  return value.slice(0, MAX_WORKSPACE_PANELS).map((candidate, index) => {
+    const template = templates[index] ?? createWorkspacePanel(preset, index);
     const record = asRecord(candidate);
 
     if (!record) {
@@ -647,8 +630,10 @@ function normalizePanels(value: unknown, preset: WorkspacePreset): ChartPanelCon
       ? template.title
       : normalizePanelTitle(record.title, template.title);
 
+    const id = typeof record.id === "string" && record.id.trim() && !seen.has(record.id) ? record.id : template.id;
+    seen.add(id);
     return {
-      id: typeof record.id === "string" && record.id.trim() ? record.id : template.id,
+      id,
       title,
       query: normalizeQuery(record.query, template.query),
     };
@@ -673,6 +658,11 @@ export function normalizeWorkspaceState(value: unknown): WorkspaceState {
   const gridPanels = normalizePanels(gridPreset?.panels, "grid");
 
   return {
+    splitFirstId: typeof record.splitFirstId === "string" ? record.splitFirstId : undefined,
+    activePanelId: typeof record.activePanelId === "string" ? record.activePanelId : undefined,
+    legacyChartSets: record.legacyChartSets === true || !record.viewPreset,
+    viewPreset: record.viewPreset === "focus" || record.viewPreset === "split" || record.viewPreset === "grid"
+      ? record.viewPreset : record.selectedPreset === "focus" || record.selectedPreset === "split" ? record.selectedPreset : "grid",
     selectedPreset:
       record.selectedPreset === "focus" || record.selectedPreset === "split" || record.selectedPreset === "grid"
         ? record.selectedPreset
@@ -760,8 +750,7 @@ export function normalizeWorkspaceCollectionState(value: unknown): WorkspaceColl
       return {
         id,
         name: normalizeWorkspaceName(candidateRecord.name, `Workspace ${index + 1}`),
-        selectedPreset: normalizedState.selectedPreset,
-        presets: normalizedState.presets,
+        ...normalizedState,
         accountProfile: normalizeWorkspaceAccountProfile(candidateRecord.accountProfile),
       } satisfies SavedWorkspace;
     })

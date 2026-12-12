@@ -16,6 +16,7 @@ import PropPresetSelect from "../../components/PropPresetSelect";
 import StrategyParameterInput from "../../components/StrategyParameterInput";
 import { Check } from "lucide-solid";
 import { validateSessionStrategyGrid } from "../../services/strategyValidation";
+import { scrollToHashTarget } from "../../utils/scrollToHashTarget";
 import {
   BACKTEST_INTERVALS,
   STRATEGIES,
@@ -60,64 +61,56 @@ const intervalMinutesMap: Record<string, number> = {
   "1w": 10_080,
 };
 
-const strategyProfiles: Record<
-  StrategyValue,
-  {
-    glyph: string;
-    description: string;
-    note: string;
-    formula: string;
-    spark: number[];
-    family: string;
-  }
-> = {
+const strategyGroups = ["Follow a trend", "Test a reversal", "Trade the opening range"] as const;
+
+const strategyProfiles: Record<StrategyValue, {
+  group: typeof strategyGroups[number];
+  name: string;
+  signal: string;
+  question: string;
+  rules: string;
+}> = {
   ma_crossover: {
-    glyph: "MA",
-    description: "Classic trend handoff",
-    note: "Fast/slow pairs that stay readable when you fan out the grid.",
-    formula: "SMA(close, fast) > SMA(close, slow)",
-    spark: [3, 6, 8, 5, 9, 6],
-    family: "momentum",
+    group: "Follow a trend",
+    name: "Simple moving average crossover",
+    signal: "Follow a change in direction when the fast average crosses the slow average.",
+    question: "Do the longer trends cover the losses from repeated crossings in sideways markets?",
+    rules: "Long when the fast SMA moves from at or below the slow SMA to above it. Short on the reverse crossing.",
   },
   ema_crossover: {
-    glyph: "EMA",
-    description: "Faster trend response",
-    note: "A little twitchier, good when you want quicker handoffs.",
-    formula: "EMA(close, fast) > EMA(close, slow)",
-    spark: [2, 5, 9, 7, 6, 8],
-    family: "momentum",
+    group: "Follow a trend",
+    name: "Exponential moving average crossover",
+    signal: "Follow a crossing of two averages that give recent closes more weight.",
+    question: "Does reacting earlier improve entries, or mostly add trades and commissions?",
+    rules: "Long when the fast EMA moves from at or below the slow EMA to above it. Short on the reverse crossing.",
   },
   rsi_overbought: {
-    glyph: "RSI",
-    description: "Mean-revert stretched moves",
-    note: "Works best when the thresholds stay sane and the cadence is stable.",
-    formula: "RSI(close, n) < oversold or RSI(close, n) > overbought",
-    spark: [8, 6, 4, 7, 5, 3],
-    family: "mean reversion",
+    group: "Test a reversal",
+    name: "RSI reversal",
+    signal: "Look for a rebound when RSI enters oversold territory or a pullback when it enters overbought territory.",
+    question: "How much drawdown builds when momentum persists after the signal?",
+    rules: "Long when RSI moves from above the oversold threshold to at or below it. Short when RSI moves from below the overbought threshold to at or above it.",
   },
   bollinger_bands: {
-    glyph: "BB",
-    description: "Volatility envelope fades",
-    note: "Nice for seeing where parameter sensitivity gets weird fast.",
-    formula: "close crosses Bollinger(close, n, std_dev) bands",
-    spark: [4, 7, 5, 9, 4, 6],
-    family: "volatility",
+    group: "Test a reversal",
+    name: "Bollinger Band fade",
+    signal: "Look for a move back toward the average when price closes at an outer band or beyond it.",
+    question: "What happens to the account when price follows an outer band for several bars?",
+    rules: "A close at or below the lower band signals long. A close at or above the upper band signals short. Consecutive closes outside a band can repeat the signal.",
   },
   orb: {
-    glyph: "ORB",
-    description: "Break the opening session range",
-    note: "Wait for the opening range to finish, then trade a close beyond its high or low.",
-    formula: "close breaks completed opening high / low",
-    spark: [3, 4, 3, 5, 7, 9],
-    family: "session breakout",
+    group: "Trade the opening range",
+    name: "Opening range breakout",
+    signal: "Wait for the opening range to form, then follow a close through its high or low.",
+    question: "Does price continue after the breakout, or fall back inside the opening range?",
+    rules: "After a complete opening window, signal long on a close crossing above the high plus the percentage buffer. Signal short on a close crossing below the low minus the percentage buffer. Entries use the configured New York session.",
   },
   vwap_mean_reversion: {
-    glyph: "VWAP",
-    description: "Fade stretches from session VWAP",
-    note: "Buy below the VWAP distance band or sell above it after the session warmup.",
-    formula: "fade close at VWAP ± distance %",
-    spark: [8, 6, 3, 4, 6, 5],
-    family: "mean reversion",
+    group: "Test a reversal",
+    name: "Session VWAP mean reversion",
+    signal: "Fade a move away from the session’s volume-weighted average price after warmup.",
+    question: "Does price return toward VWAP before a directional session pushes the account toward its loss limit?",
+    rules: "At the first eligible close after warmup, or when entering a deviation band, signal long at or below the negative percentage threshold and short at or above the positive threshold. VWAP resets each session.",
   },
 };
 
@@ -473,6 +466,11 @@ export default function ExperimentsIndexPage() {
   const [seedBacktest] = createResource(
     () => fromBacktestId() || undefined,
     async (id) => (id ? fetchBacktest(id) : null),
+  );
+  // Wait for the builder above to size itself so the deep link doesn't drift.
+  scrollToHashTarget(
+    "saved-experiments",
+    () => !symbols.loading && !presets.loading && !experiments.loading,
   );
 
   const defaultStrategy = STRATEGIES[0].value as StrategyValue;
@@ -1410,84 +1408,51 @@ export default function ExperimentsIndexPage() {
           </section>
 
           <section class={section}>
-            <div class="space-y-2">
-              <p class="text-sm font-semibold text-stone-100">2. Strategy Grid</p>
-              <div class="app-hairline" />
-            </div>
-
-            <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <p class="text-sm text-stone-200">
-                {STRATEGIES.find((item) => item.value === strategy())?.label}
-                <span class="ml-2 text-xs text-stone-500">
-                  {STRATEGY_PARAMS[strategy()].length} params
-                </span>
-              </p>
-              <p class="app-data text-xs text-stone-500">
-                {selectedStrategyProfile().formula}
-              </p>
-            </div>
-
-            <div class="grid gap-3 md:grid-cols-2">
-              <For each={STRATEGIES}>
-                {(item) => {
-                  const profile = strategyProfiles[item.value];
-                  const checked = () => strategy() === item.value;
-                  return (
-                    <button
-                      type="button"
-                      aria-pressed={checked()}
-                      title={profile.formula}
-                      onClick={() => {
-                        const nextStrategy = item.value as StrategyValue;
-                        batch(() => {
-                          setStrategy(nextStrategy);
-                          setParamInputs(defaultParamInputs(nextStrategy));
-                          setError(null);
-                        });
-                      }}
-                      class={`rounded-md border p-4 text-left transition-all ${
-                        checked()
-                          ? "app-card-glow"
-                          : "border-stone-800 bg-stone-950/75 text-stone-300 hover:border-stone-600"
-                      }`}
-                    >
-                      <div class="flex items-start justify-between gap-4">
-                        <div>
-                          <div class="flex items-center gap-3">
-                            <span class="rounded-sm border border-stone-700 bg-stone-950/70 px-2.5 py-1.5 app-data text-xs text-stone-200">
-                              {profile.glyph}
-                            </span>
-                            <div>
-                              <p class="text-sm font-semibold text-stone-100">{item.label}</p>
-                              <p class="mt-1 text-xs text-stone-400">{profile.description}</p>
-                            </div>
-                          </div>
-                        </div>
-                        <span class="rounded-full border border-stone-800 bg-stone-950/80 px-2.5 py-1 text-xs text-stone-300">
-                          <span class="flex items-center gap-1.5 whitespace-nowrap"><Show when={checked()}><Check size={12} aria-hidden="true" /></Show>{STRATEGY_PARAMS[item.value].length} params</span>
-                        </span>
-                      </div>
-
-                      <div class="mt-4 flex items-end gap-1">
-                        <For each={profile.spark}>
-                          {(value) => (
-                            <span
-                              class={`w-5 ${
-                                checked() ? "bg-stone-200/90" : "bg-stone-700/80"
-                              }`}
-                              style={{ height: `${12 + value * 3}px` }}
-                            />
+            <h2 class="text-lg font-semibold tracking-tight text-stone-100">2. Choose a strategy</h2>
+            <div class="grid items-start gap-6 xl:grid-cols-2">
+              <fieldset class="min-w-0 space-y-5">
+                <legend class="sr-only">Strategy to backtest</legend>
+                <For each={strategyGroups}>
+                  {(group) => (
+                    <div>
+                      <h3 class="mb-2 text-xs font-medium text-stone-400">{group}</h3>
+                      <div class="divide-y divide-white/10 overflow-hidden rounded-md border border-white/10">
+                        <For each={STRATEGIES.filter((item) => strategyProfiles[item.value].group === group)}>
+                          {(item) => (
+                            <label class="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2.5 text-sm text-stone-300 transition-colors hover:bg-white/[0.04] has-[:checked]:bg-white/[0.07] has-[:checked]:text-white has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-stone-300">
+                              <input type="radio" name="experiment-strategy" value={item.value}
+                                checked={strategy() === item.value}
+                                class="shrink-0 accent-stone-200"
+                                onChange={() => batch(() => {
+                                  setStrategy(item.value);
+                                  setParamInputs(defaultParamInputs(item.value));
+                                  setError(null);
+                                })}
+                              />
+                              {strategyProfiles[item.value].name}
+                            </label>
                           )}
                         </For>
                       </div>
+                    </div>
+                  )}
+                </For>
+              </fieldset>
 
-                      <p class="mt-3 app-data text-[11px] text-stone-500">{profile.formula}</p>
-                    </button>
-                  );
-                }}
-              </For>
+              <div class="min-w-0 rounded-lg border border-white/10 bg-stone-950/60 p-5">
+                <h3 class="text-xl font-semibold tracking-tight text-stone-100">{selectedStrategyProfile().name}</h3>
+                <p class="mt-2 text-sm leading-6 text-stone-300">{selectedStrategyProfile().signal}</p>
+                <h4 class="mt-5 text-xs font-medium text-stone-400">What to test</h4>
+                <p class="mt-1 text-sm leading-6 text-stone-200">{selectedStrategyProfile().question}</p>
+                <details class="my-5 border-y border-white/10 py-3 text-sm">
+                  <summary class="cursor-pointer text-stone-300 focus-visible:outline-offset-2">View signal rules</summary>
+                  <p class="mt-2 leading-6 text-stone-400">{selectedStrategyProfile().rules} Enabled filters can suppress these signals.</p>
+                </details>
+                <a href="#experiment-parameters" class="app-button-primary">Configure backtest</a>
+              </div>
             </div>
 
+            <h3 id="experiment-parameters" tabindex="-1" class="scroll-mt-6 border-t border-white/10 pt-5 text-sm font-semibold text-stone-200">Strategy parameters</h3>
             <div class="grid gap-3 md:grid-cols-2">
               <Show when={isSessionStrategy(strategy())}>
                 <p class="text-xs leading-relaxed text-stone-400 md:col-span-2">{SESSION_STRATEGY_NOTE}</p>
@@ -1517,7 +1482,7 @@ export default function ExperimentsIndexPage() {
 
           <section class={section}>
             <div class="space-y-2">
-              <p class="text-sm font-semibold text-stone-100">3. Guardrails + Sizing</p>
+              <p class="text-sm font-semibold text-stone-100">3. Prop-firm rules and position sizing</p>
               <div class="app-hairline" />
             </div>
 

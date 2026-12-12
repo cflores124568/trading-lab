@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type { ChartLinks } from "../../services/chartLinks";
+import { createEffect, createMemo, createSignal, on, For, onCleanup, Show } from "solid-js";
 import ChartPanel from "./ChartPanel";
 import {
   clampWorkspaceRatio,
@@ -10,8 +11,12 @@ import {
 } from "./chartPanelTypes";
 
 interface Props {
+  links?: ChartLinks;
   preset: WorkspacePreset;
   panels: ChartPanelConfig[];
+  visibleIds: string[];
+  activeId: string;
+  onSelect: (id: string) => void;
   layout: WorkspaceLayout;
   onLayoutChange: (layout: WorkspaceLayout) => void;
   onPanelTitleChange: (panelId: string, title: string) => void;
@@ -27,16 +32,16 @@ export default function WorkspaceGrid(props: Props) {
   const [expandedId, setExpandedId] = createSignal<string | null>(null);
   const [draggingId, setDraggingId] = createSignal<string | null>(null);
   const [dropId, setDropId] = createSignal<string | null>(null);
-  const [selectedId, setSelectedId] = createSignal<string | null>(null);
+
   const [resizing, setResizing] = createSignal<string | null>(null);
   // Key by persistent ID: resizing, editing settings and reordering must not
   // recreate canvases, refetch candles, or discard a trader's zoom position.
   const ids = createMemo(() => props.panels.map((panel) => panel.id));
-  const expanded = () => ids().includes(expandedId() ?? "") ? expandedId() : null;
-  const selected = () => expanded() ?? (ids().includes(selectedId() ?? "") ? selectedId() : ids()[0]);
-  const columns = () => getWorkspaceColumnCount(props.preset, props.panels.length);
-  const threePanel = () => columns() === 2 && props.panels.length === 3;
-  const rows = () => Math.ceil(props.panels.length / columns());
+  const expanded = () => props.visibleIds.includes(expandedId() ?? "") ? expandedId() : null;
+  const selected = () => expanded() ?? props.activeId;
+  const columns = () => getWorkspaceColumnCount(props.preset, props.visibleIds.length);
+  const threePanel = () => columns() === 2 && props.visibleIds.length === 3;
+  const rows = () => Math.ceil(props.visibleIds.length / columns());
   const boundaries = createMemo(() => Array.from({ length: Math.max(0, rows() - 1) }, (_, index) => index));
   const columnRatio = () => props.layout.kind === "focus" ? 1 : props.layout.columnRatios[0] ?? 0.5;
   const weights = () => Array.from({ length: rows() }, (_, index) => props.layout.rowWeights[index] ?? 1);
@@ -102,6 +107,7 @@ export default function WorkspaceGrid(props: Props) {
     const ratio = event.key === "Home" ? 0.5 : current + (event.key === direction[0] ? -0.05 : 0.05);
     if (axis === "x") changeColumn(ratio); else changeRow(index, ratio);
   };
+  createEffect(on(() => props.preset, () => setExpandedId(null)));
   onCleanup(() => stopResize?.());
 
   return (
@@ -114,13 +120,14 @@ export default function WorkspaceGrid(props: Props) {
       <For each={ids()}>{(id, index) => {
         const panel = () => props.panels.find((item) => item.id === id)!;
         return (
-          <div class="workspace-slot" classList={{ "is-hidden": !!expanded() && expanded() !== id, "is-selected": selected() === id, "is-dragging": draggingId() === id, "is-drop-target": dropId() === id }}
-            onPointerDown={() => setSelectedId(id)} onFocusIn={() => setSelectedId(id)}
+          <div class="workspace-slot" classList={{ "is-hidden": !props.visibleIds.includes(id) || (!!expanded() && expanded() !== id), "is-selected": selected() === id, "is-dragging": draggingId() === id, "is-drop-target": dropId() === id }}
+            onPointerDown={() => props.onSelect(id)} onFocusIn={() => props.onSelect(id)}
             style={{ "--panel-row": threePanel() && index() === 0 ? "1 / span 2" : "auto" }}
             onDragOver={(event) => { if (draggingId() && draggingId() !== id) { event.preventDefault(); setDropId(id); } }}
             onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropId((current) => current === id ? null : current); }}
             onDrop={(event) => { event.preventDefault(); if (draggingId() && draggingId() !== id) props.onPanelMove(draggingId()!, id); setDraggingId(null); setDropId(null); }}>
-            <ChartPanel panel={panel()} selected={selected() === id} canRemove={props.panels.length > 1} canDuplicate={props.panels.length < 6}
+            <ChartPanel links={props.visibleIds.includes(id) && (!expanded() || expanded() === id) ? props.links : undefined}
+              panel={panel()} selected={selected() === id} canRemove={props.panels.length > 1} canDuplicate={props.panels.length < 6}
               canReorder={props.panels.length > 1 && !expanded()} expanded={expanded() === id}
               onTitleChange={(title) => props.onPanelTitleChange(id, title)}
               onQueryChange={(query) => props.onPanelQueryChange(id, query)}
