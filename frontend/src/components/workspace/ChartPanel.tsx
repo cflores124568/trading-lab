@@ -104,29 +104,6 @@ function shiftDays(date: string, days: number): string {
   return next.toISOString().slice(0, 10);
 }
 
-// Stored futures data stops at the last Databento pull, so ranges built from
-// "today" can start after the final bar and come back empty. Slide that kind of
-// window back so it ends on the last bar, keeping its length.
-function anchorToLatestBar(
-  query: HistoricalChartPanelQuery,
-  latestBarDate: string,
-): HistoricalChartPanelQuery | null {
-  if (!query.startDate || query.startDate <= latestBarDate) {
-    return null;
-  }
-
-  const spanDays =
-    query.endDate && query.endDate > query.startDate
-      ? Math.round((Date.parse(query.endDate) - Date.parse(query.startDate)) / 86_400_000)
-      : 30;
-
-  return {
-    ...query,
-    startDate: shiftDays(latestBarDate, -spanDays),
-    endDate: latestBarDate,
-  };
-}
-
 function fetchKey(query: ChartPanelQuery): string {
   return query.mode === "live"
     ? `live|${query.symbol}|${query.interval}|${query.period}`
@@ -143,6 +120,15 @@ export default function ChartPanel(props: Props) {
   });
   const [titleDraft, setTitleDraft] = createSignal(props.panel.title);
   const [showControls, setShowControls] = createSignal(false);
+  let settings!: HTMLDialogElement;
+  const openSettings = (trigger: HTMLButtonElement) => {
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(384, window.innerWidth - 24);
+    settings.style.setProperty("--settings-left", Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12)) + "px");
+    settings.style.setProperty("--settings-top", Math.max(12, Math.min(rect.bottom + 6, window.innerHeight - 460)) + "px");
+    settings.showModal();
+    setShowControls(true);
+  };
   const [showMenu, setShowMenu] = createSignal(false);
   let menuRoot: HTMLDivElement | undefined;
   let menuButton: HTMLButtonElement | undefined;
@@ -198,19 +184,29 @@ export default function ChartPanel(props: Props) {
       limit: 50_000,
     });
 
-    if (bars.length === 0 && nextQuery.startDate) {
-      const latestBarDate = await fetchDbSymbolRange(nextQuery.symbol)
-        .then((range) => range.end_date.slice(0, 10))
-        .catch(() => null);
-      const anchored = latestBarDate ? anchorToLatestBar(nextQuery, latestBarDate) : null;
-      if (anchored) {
-        // Saving the shifted dates re-runs this resource against them.
-        props.onQueryChange(anchored);
-      }
-    }
-
     return bars;
   });
+
+  const [latestBar] = createResource(
+    () => !candles.loading && !candles.error && candles()?.length === 0 && query().mode === "historical"
+      ? query().symbol : false,
+    async (symbol) => {
+      const range = await fetchDbSymbolRange(symbol).catch(() => null);
+      return range?.end_date?.slice(0, 10);
+    },
+  );
+  const useLatestWindow = () => {
+    const current = query();
+    const latest = latestBar();
+    if (current.mode !== "historical" || !latest || latestBar.loading) return;
+    const days = current.startDate && current.endDate
+      ? Math.round((Date.parse(current.endDate) - Date.parse(current.startDate)) / 86_400_000)
+      : 7;
+    // Thirty days of even 1m bars fit below the 50,000-bar limit. Leave the
+    // upper bound open so the query includes intraday bars on the final day.
+    const recentDays = Number.isFinite(days) ? Math.min(30, Math.max(0, days)) : 7;
+    props.onQueryChange({ ...current, startDate: shiftDays(latest, -recentDays), endDate: undefined });
+  };
 
   const panelSummary = createMemo(() => summarizeQuery(query()));
   const liveQuery = createMemo<LiveChartPanelQuery | null>(() => {
@@ -311,20 +307,16 @@ export default function ChartPanel(props: Props) {
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5">
-            <select class="app-input px-2 py-1.5 text-xs" aria-label={`Data source for ${props.panel.title}`} value={query().mode}
-              title="Snapshot fetches recent market data. Historical uses stored bars."
-              onChange={(event) => setMode(event.currentTarget.value as "live" | "historical")}>
-              <option value="live">Snapshot</option><option value="historical">Historical</option>
-            </select>
             <button
               type="button"
-              title={showControls() ? "Hide panel controls" : "Show panel controls"}
+              aria-label={`Configure ${query().symbol} · ${query().interval}`}
+              aria-haspopup="dialog"
               aria-expanded={showControls()}
               class="workspace-panel-action"
-              onClick={() => setShowControls((current) => !current)}
+              onClick={(event) => openSettings(event.currentTarget)}
             >
               <SlidersHorizontal size={14} />
-              Controls
+              Settings
             </button>
             <button type="button" class="workspace-panel-action" title={props.expanded ? "Collapse panel" : "Expand panel"}
               aria-label={props.expanded ? "Collapse panel" : "Expand panel"} aria-expanded={!!props.expanded}
@@ -386,39 +378,26 @@ export default function ChartPanel(props: Props) {
         </div>
       </div>
 
-      <Show when={showControls()}>
-        <div class="workspace-panel-controls border-b border-stone-700/80 bg-stone-950/78 px-4 py-3">
-          <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            <label class="space-y-1 xl:col-span-2">
-              <span class="block text-xs text-stone-500">Panel title</span>
-              <input
-                type="text"
-                class={field}
-                value={titleDraft()}
-                maxLength={MAX_PANEL_TITLE_LENGTH}
-                placeholder="NQ 15m"
-                onInput={(event) => setTitleDraft(event.currentTarget.value)}
-                onBlur={commitTitle}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    commitTitle();
-                    event.currentTarget.blur();
-                  }
-
-                  if (event.key === "Escape") {
-                    setTitleDraft(props.panel.title);
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
-            </label>
-
+      <dialog ref={settings} aria-label={`Configure ${query().symbol} · ${query().interval}`}
+        onClose={() => setShowControls(false)}
+        onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+        onClick={(event) => {
+          if (event.target !== settings) return;
+          const bounds = settings.getBoundingClientRect();
+          if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) settings.close();
+        }}
+        class="fixed inset-x-0 bottom-0 top-auto mx-auto mb-0 max-h-[85dvh] w-full max-w-none overflow-auto rounded-t-xl border border-stone-700 bg-stone-950 p-4 text-stone-100 shadow-xl backdrop:bg-black/25 sm:inset-auto sm:left-[var(--settings-left)] sm:top-[var(--settings-top)] sm:m-0 sm:max-h-[min(440px,85dvh)] sm:w-96 sm:rounded-lg">
+        <div class="mb-4 flex items-center justify-between">
+          <h3 class="font-semibold">{query().symbol} · {query().interval}</h3>
+          <button type="button" class="app-button-compact-secondary" onClick={() => settings.close()}>Done</button>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
             <Show
               when={query().mode === "live"}
               fallback={
                 <>
                   <label class="space-y-1">
-                    <span class="block text-xs text-stone-500">Symbol</span>
+                    <span class="block text-xs text-stone-500">Market</span>
                     <select
                       class={field}
                       value={query().symbol}
@@ -433,7 +412,7 @@ export default function ChartPanel(props: Props) {
                   </label>
 
                   <label class="space-y-1">
-                    <span class="block text-xs text-stone-500">Interval</span>
+                    <span class="block text-xs text-stone-500">Timeframe</span>
                     <select
                       class={field}
                       value={query().interval}
@@ -483,7 +462,7 @@ export default function ChartPanel(props: Props) {
             >
               <>
                 <label class="space-y-1">
-                  <span class="block text-xs text-stone-500">Symbol</span>
+                  <span class="block text-xs text-stone-500">Market</span>
                   <select
                     class={field}
                     value={query().symbol}
@@ -498,7 +477,7 @@ export default function ChartPanel(props: Props) {
                 </label>
 
                 <label class="space-y-1">
-                  <span class="block text-xs text-stone-500">Interval</span>
+                  <span class="block text-xs text-stone-500">Timeframe</span>
                   <select
                     class={field}
                     value={query().interval}
@@ -532,6 +511,36 @@ export default function ChartPanel(props: Props) {
                 </label>
               </>
             </Show>
+            <label class="space-y-1">
+              <span class="block text-xs text-stone-400">Data source</span>
+              <select class={field} value={query().mode} onChange={(event) => setMode(event.currentTarget.value as "live" | "historical")}>
+                <option value="live">Snapshot</option><option value="historical">Historical</option>
+              </select>
+            </label>
+            <label class="space-y-1 col-span-2">
+              <span class="block text-xs text-stone-500">Panel title</span>
+              <input
+                type="text"
+                class={field}
+                value={titleDraft()}
+                maxLength={MAX_PANEL_TITLE_LENGTH}
+                placeholder="NQ 15m"
+                onInput={(event) => setTitleDraft(event.currentTarget.value)}
+                onBlur={commitTitle}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    commitTitle();
+                    event.currentTarget.blur();
+                  }
+
+                  if (event.key === "Escape") {
+                    setTitleDraft(props.panel.title);
+                    event.currentTarget.blur();
+                  }
+                }}
+              />
+            </label>
+
           </div>
 
           <div class="mt-3 border-t border-stone-800 pt-3">
@@ -541,8 +550,7 @@ export default function ChartPanel(props: Props) {
               compact
             />
           </div>
-        </div>
-      </Show>
+      </dialog>
 
       <Show
         when={candles.error}
@@ -580,11 +588,15 @@ export default function ChartPanel(props: Props) {
 
       <Show when={!candles.loading && !candles.error && (candles()?.length ?? 0) === 0}>
         <div class="min-h-0 flex-1 overflow-auto px-4 py-5">
-          <p class="text-sm font-semibold text-stone-100">No candles for this range</p>
-          <p class="mt-1 text-sm text-stone-400">
-            There's no stored market data for this symbol and window. Switch the panel to Snapshot, widen
-            the date range, or pick another interval.
-          </p>
+          <p role="status" class="text-sm font-semibold text-stone-100">No {query().symbol} bars for this window</p>
+          <Show when={query().mode === "historical" && !latestBar.loading && latestBar()} fallback={
+            <p class="mt-1 text-sm text-stone-400">Choose a different window or timeframe in Settings.</p>
+          }>
+            <p class="mt-1 text-sm text-stone-400">Latest available bar · {latestBar()}</p>
+            <button type="button" class="app-button-compact-secondary mt-3" onClick={useLatestWindow}>
+              Use latest available window
+            </button>
+          </Show>
         </div>
       </Show>
     </section>
