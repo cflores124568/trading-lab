@@ -22,9 +22,9 @@ interface Props {
   options: WorkspacePresetOption[];
   legacySet?: WorkspacePreset;
   onLegacySetChange: (set: WorkspacePreset) => void;
-  panelCount: number;
   linked: boolean;
   onToggleLinks: () => void;
+  saved: boolean;
   canAddChart: boolean;
   canDeleteWorkspace: boolean;
   onWorkspaceChange: (workspaceId: string) => void;
@@ -103,7 +103,9 @@ export default function WorkspaceToolbar(props: Props) {
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="hidden text-xs text-stone-400 sm:block">{props.panelCount} charts · Auto-saved</span>
+          <span role="status" class={props.saved ? "hidden text-xs text-stone-400 sm:block" : "text-xs text-amber-200"}>
+            {props.saved ? "Saved in this browser" : "Changes couldn’t be saved"}
+          </span>
           <button type="button" aria-pressed={props.linked} aria-label="Link charts"
             title="Sync crosshairs, pan and zoom across visible charts by market time"
             class="app-button-compact-secondary gap-1.5 aria-pressed:border-stone-400 aria-pressed:bg-stone-800"

@@ -35,6 +35,7 @@ export default function Dashboard() {
   const [workspace, setWorkspace] = createStore(loadWorkspaceCollectionState());
   const links = createChartLinks();
   const [linked, setLinked] = createSignal(false);
+  const [saved, setSaved] = createSignal(false);
   const [launchNotice, setLaunchNotice] = createSignal<string | null>(null);
   let hydratedLaunchSearch: string | null = null;
   const activeWorkspaceIndex = createMemo(() => {
@@ -315,7 +316,7 @@ export default function Dashboard() {
   });
 
   createEffect(() => {
-    saveWorkspaceCollectionState(normalizeWorkspaceCollectionState(workspace));
+    setSaved(saveWorkspaceCollectionState(normalizeWorkspaceCollectionState(workspace)));
   });
 
   return (
@@ -372,7 +373,7 @@ export default function Dashboard() {
               options={WORKSPACE_PRESET_OPTIONS}
               linked={linked()}
               onToggleLinks={() => setLinked(!linked())}
-              panelCount={activePresetState().panels.length}
+              saved={saved()}
               canAddChart={canAddChart()}
               canDeleteWorkspace={canDeleteWorkspace()}
               onWorkspaceChange={handleWorkspaceChange}

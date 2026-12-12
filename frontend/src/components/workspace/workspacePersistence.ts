@@ -95,13 +95,9 @@ export function loadWorkspaceCollectionState(): WorkspaceCollectionState {
     return normalizeWorkspaceCollectionState(null);
   }
 
-  const saved = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
-  if (!saved) {
-    return normalizeWorkspaceCollectionState(null);
-  }
-
   try {
-    return normalizeWorkspaceCollectionState(JSON.parse(saved));
+    const saved = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+    return normalizeWorkspaceCollectionState(saved ? JSON.parse(saved) : null);
   } catch {
     return normalizeWorkspaceCollectionState(null);
   }
@@ -126,12 +122,14 @@ export function loadActiveWorkspaceContext(
   };
 }
 
-export function saveWorkspaceCollectionState(state: WorkspaceCollectionState): void {
-  if (typeof window === "undefined") {
-    return;
+export function saveWorkspaceCollectionState(state: WorkspaceCollectionState): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(state));
+    return true;
+  } catch {
+    return false;
   }
-
-  window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(state));
 }
 
 export function resolveWorkspaceId(
