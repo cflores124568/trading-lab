@@ -1,3 +1,4 @@
+import type { ChartLinks } from "../../services/chartLinks";
 import { createEffect, createMemo, createSignal, on, For, onCleanup, Show } from "solid-js";
 import ChartPanel from "./ChartPanel";
 import {
@@ -10,6 +11,7 @@ import {
 } from "./chartPanelTypes";
 
 interface Props {
+  links?: ChartLinks;
   preset: WorkspacePreset;
   panels: ChartPanelConfig[];
   visibleIds: string[];
@@ -124,7 +126,8 @@ export default function WorkspaceGrid(props: Props) {
             onDragOver={(event) => { if (draggingId() && draggingId() !== id) { event.preventDefault(); setDropId(id); } }}
             onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropId((current) => current === id ? null : current); }}
             onDrop={(event) => { event.preventDefault(); if (draggingId() && draggingId() !== id) props.onPanelMove(draggingId()!, id); setDraggingId(null); setDropId(null); }}>
-            <ChartPanel panel={panel()} selected={selected() === id} canRemove={props.panels.length > 1} canDuplicate={props.panels.length < 6}
+            <ChartPanel links={props.visibleIds.includes(id) && (!expanded() || expanded() === id) ? props.links : undefined}
+              panel={panel()} selected={selected() === id} canRemove={props.panels.length > 1} canDuplicate={props.panels.length < 6}
               canReorder={props.panels.length > 1 && !expanded()} expanded={expanded() === id}
               onTitleChange={(title) => props.onPanelTitleChange(id, title)}
               onQueryChange={(query) => props.onPanelQueryChange(id, query)}

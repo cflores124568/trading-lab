@@ -1,4 +1,5 @@
-import { createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { barSeconds, candleAt, overlappingBars, type ChartLinks } from "../services/chartLinks";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import {
   CandlestickSeries,
   createChart,
@@ -56,6 +57,10 @@ export interface PriceChartRestingOrder {
 }
 
 interface Props {
+  links?: ChartLinks;
+  panelId?: string;
+  interval?: string;
+  selected?: boolean;
   candles: Candle[];
   datasetKey?: string;
   initialVisibleBars?: number;
@@ -1054,6 +1059,58 @@ export default function PriceChart(props: Props) {
     });
     renderChartState();
 
+    const api = chart;
+    const series = candleSeries;
+    const scale = api.timeScale();
+    createEffect(() => {
+      const links = props.links;
+      const id = props.panelId;
+      if (!links || !id) return;
+      const seconds = barSeconds(props.interval ?? "");
+      const bars = visibleCandles();
+      if (!seconds || !bars.length) return;
+
+      const takeControl = () => links.takeControl(id);
+      const reportRange = () => links.navigate(id);
+      const reportCursor = (event: MouseEventParams<Time>) => {
+        if (event.sourceEvent && typeof event.time === "number") links.hover(id, event.time);
+        else if (!event.time) links.hover(id);
+      };
+      const clear = () => {
+        api.clearCrosshairPosition();
+        setHoveredTime(undefined);
+      };
+      const disconnect = links.connect(id, {
+        window() {
+          const range = scale.getVisibleRange();
+          if (!range) return;
+          return { start: Number(range.from), end: Number(range.to) + seconds };
+        },
+        navigate(range) {
+          const bounds = overlappingBars(bars, seconds, range);
+          if (bounds) scale.setVisibleRange(bounds);
+        },
+        crosshair(time) {
+          const bar = time === undefined ? undefined : candleAt(bars, seconds, time);
+          if (!bar) return clear();
+          api.setCrosshairPosition(bar.close, bar.time, series);
+          setHoveredTime(bar.time);
+        },
+      }, untrack(() => !!props.selected));
+      container.addEventListener("pointerdown", takeControl, true);
+      container.addEventListener("wheel", takeControl, true);
+      api.subscribeCrosshairMove(reportCursor);
+      scale.subscribeVisibleTimeRangeChange(reportRange);
+      onCleanup(() => {
+        container.removeEventListener("pointerdown", takeControl, true);
+        container.removeEventListener("wheel", takeControl, true);
+        api.unsubscribeCrosshairMove(reportCursor);
+        scale.unsubscribeVisibleTimeRangeChange(reportRange);
+        disconnect();
+        clear();
+      });
+    });
+
     const resizeObserver = new ResizeObserver(() => {
       recomputeBracketCoords();
     });
@@ -1152,7 +1209,7 @@ export default function PriceChart(props: Props) {
       }}
     >
       <div ref={container} class="h-full w-full" />
-      {props.initialVisibleBars && <div class="price-chart-view-controls absolute right-20 top-2 z-10 flex gap-1">
+      {props.initialVisibleBars && <div on:click={() => { if (props.panelId) props.links?.takeControl(props.panelId); }} class="price-chart-view-controls absolute right-20 top-2 z-10 flex gap-1">
         <button type="button" class="rounded border border-stone-700 bg-stone-950/90 px-2 py-1 text-[11px] text-stone-300" title="Fit all loaded candles" onClick={() => chart?.timeScale().fitContent()}>Fit</button>
         <button type="button" class="rounded border border-stone-700 bg-stone-950/90 px-2 py-1 text-[11px] text-stone-300" title="Show recent candles" onClick={() => chart?.timeScale().setVisibleLogicalRange({ from: Math.max(0, visibleCandles().length - props.initialVisibleBars!), to: visibleCandles().length + 3 })}>Recent</button>
       </div>}

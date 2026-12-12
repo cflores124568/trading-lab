@@ -1,6 +1,7 @@
 import { A, useLocation, useNavigate } from "@solidjs/router";
 import { batch, createEffect, createMemo, createSignal } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
+import { createChartLinks } from "../services/chartLinks";
 import AppShell from "../components/AppShell";
 import WorkspaceGrid from "../components/workspace/WorkspaceGrid";
 import WorkspaceToolbar from "../components/workspace/WorkspaceToolbar";
@@ -32,6 +33,8 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const location = useLocation();
   const [workspace, setWorkspace] = createStore(loadWorkspaceCollectionState());
+  const links = createChartLinks();
+  const [linked, setLinked] = createSignal(false);
   const [launchNotice, setLaunchNotice] = createSignal<string | null>(null);
   let hydratedLaunchSearch: string | null = null;
   const activeWorkspaceIndex = createMemo(() => {
@@ -367,6 +370,8 @@ export default function Dashboard() {
                 setWorkspace("workspaces", activeWorkspaceIndex(), "viewPreset", set);
               })}
               options={WORKSPACE_PRESET_OPTIONS}
+              linked={linked()}
+              onToggleLinks={() => setLinked(!linked())}
               panelCount={activePresetState().panels.length}
               canAddChart={canAddChart()}
               canDeleteWorkspace={canDeleteWorkspace()}
@@ -380,6 +385,7 @@ export default function Dashboard() {
             />
             <div class="min-h-0 flex-1">
               <WorkspaceGrid
+                links={linked() ? links : undefined}
                 preset={view()}
                 panels={activePresetState().panels}
                 visibleIds={visiblePanels().map((panel) => panel.id)}

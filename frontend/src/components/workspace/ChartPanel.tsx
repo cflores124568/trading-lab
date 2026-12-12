@@ -1,3 +1,4 @@
+import type { ChartLinks } from "../../services/chartLinks";
 import { createEffect, createMemo, createResource, createSignal, onCleanup, Show } from "solid-js";
 import {
   Copy,
@@ -39,6 +40,7 @@ import {
 } from "./chartPanelTypes";
 
 interface Props {
+  links?: ChartLinks;
   panel: ChartPanelConfig;
   selected: boolean;
   canRemove: boolean;
@@ -549,6 +551,10 @@ export default function ChartPanel(props: Props) {
             <Show when={!candles.error && (candles()?.length ?? 0) > 0}>
             <div class="min-h-0 flex-1" aria-busy={candles.loading}>
               <PriceChart
+                links={candles.loading ? undefined : props.links}
+                panelId={props.panel.id}
+                selected={props.selected}
+                interval={query().interval}
                 candles={candles.error ? [] : candles() ?? []}
                 datasetKey={fetchKey(query())}
                 initialVisibleBars={150}

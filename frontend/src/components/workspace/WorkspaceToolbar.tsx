@@ -1,5 +1,5 @@
 import { createEffect, createSignal } from "solid-js";
-import { CopyPlus, Plus, Star, Trash2, SlidersHorizontal } from "lucide-solid";
+import { Link2, CopyPlus, Plus, Star, Trash2, SlidersHorizontal } from "lucide-solid";
 import {
   MAX_WORKSPACE_NAME_LENGTH,
   normalizeWorkspaceName,
@@ -23,6 +23,8 @@ interface Props {
   legacySet?: WorkspacePreset;
   onLegacySetChange: (set: WorkspacePreset) => void;
   panelCount: number;
+  linked: boolean;
+  onToggleLinks: () => void;
   canAddChart: boolean;
   canDeleteWorkspace: boolean;
   onWorkspaceChange: (workspaceId: string) => void;
@@ -100,8 +102,14 @@ export default function WorkspaceToolbar(props: Props) {
             ))}
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <span class="hidden text-xs text-stone-400 sm:block">{props.panelCount} charts · Auto-saved</span>
+          <button type="button" aria-pressed={props.linked} aria-label="Link charts"
+            title="Sync crosshairs, pan and zoom across visible charts by market time"
+            class="app-button-compact-secondary gap-1.5 aria-pressed:border-stone-400 aria-pressed:bg-stone-800"
+            onClick={props.onToggleLinks}>
+            <Link2 size={14} aria-hidden="true" /> {props.linked ? "Charts linked" : "Link charts"}
+          </button>
           <button type="button" class="app-button-compact-secondary gap-1.5" onClick={props.onAddChart} disabled={!props.canAddChart}>
             <Plus size={14} /> Add chart
           </button>
