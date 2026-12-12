@@ -119,6 +119,7 @@ export default function WorkspaceToolbar(props: Props) {
       </div>
       <details class="workspace-settings">
         <summary class="inline-flex items-center gap-1.5 py-2 text-xs text-stone-400"><SlidersHorizontal size={13} /> Manage workspace</summary>
+        <p class="py-2 text-xs text-stone-400">New setups use the default workspace unless you select another.</p>
         <div class="flex flex-wrap items-end gap-3 border-t border-white/10 pt-3 pb-2">
           {props.legacySet && <label class="text-xs text-stone-400">Saved chart set
             <select class={field} value={props.legacySet} onChange={(e) => props.onLegacySetChange(e.currentTarget.value as WorkspacePreset)}>
@@ -133,7 +134,7 @@ export default function WorkspaceToolbar(props: Props) {
                 if (event.key === "Escape") { setNameDraft(props.workspaceName); event.currentTarget.blur(); }
               }} />
           </label>
-          <button class="app-button-secondary gap-2" onClick={props.onCreateWorkspace}><CopyPlus size={15} /> Save as new</button>
+          <button class="app-button-secondary gap-2" onClick={props.onCreateWorkspace}><CopyPlus size={15} /> Duplicate workspace</button>
           <button class="app-button-secondary gap-2" disabled={props.workspaceId === props.defaultWorkspaceId}
             onClick={() => props.onDefaultWorkspaceChange(props.workspaceId)}><Star size={15} />
             {props.workspaceId === props.defaultWorkspaceId ? "Default workspace" : "Set as default"}

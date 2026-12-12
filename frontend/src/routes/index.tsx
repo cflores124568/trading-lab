@@ -17,7 +17,9 @@ import {
   reconcileWorkspaceLayout,
   visibleWorkspacePanels,
   WORKSPACE_PRESET_OPTIONS,
+  type ChartPanelConfig,
   type ChartPanelQuery,
+  type SavedWorkspace,
   type WorkspaceLayout,
   type WorkspacePreset,
 } from "../components/workspace/chartPanelTypes";
@@ -103,12 +105,27 @@ export default function Dashboard() {
     });
   };
 
+  const [removed, setRemoved] = createSignal<{ item: SavedWorkspace; index: number; defaultFallback?: string }>();
+  const undoRemoval = () => {
+    const last = removed();
+    if (!last) return;
+    const items = [...workspace.workspaces];
+    items.splice(last.index, 0, last.item);
+    batch(() => {
+      setWorkspace("workspaces", items);
+      setWorkspace("selectedWorkspaceId", last.item.id);
+      if (last.defaultFallback === workspace.defaultWorkspaceId) setWorkspace("defaultWorkspaceId", last.item.id);
+      setRemoved(undefined);
+    });
+  };
   const handleDeleteWorkspace = () => {
     if (workspace.workspaces.length <= 1) {
       return;
     }
 
     const workspaceIndex = activeWorkspaceIndex();
+    const item = workspace.workspaces[workspaceIndex];
+    const wasDefault = item.id === workspace.defaultWorkspaceId;
     const nextWorkspaces = workspace.workspaces.filter((_, index) => index !== workspaceIndex);
     const fallbackWorkspace =
       nextWorkspaces[workspaceIndex] ??
@@ -116,9 +133,10 @@ export default function Dashboard() {
       nextWorkspaces[0];
 
     batch(() => {
+      setRemoved({ item: JSON.parse(JSON.stringify(item)), index: workspaceIndex, defaultFallback: wasDefault ? fallbackWorkspace.id : undefined });
       setWorkspace("workspaces", nextWorkspaces);
       setWorkspace("selectedWorkspaceId", fallbackWorkspace.id);
-      if (workspace.defaultWorkspaceId === workspace.workspaces[workspaceIndex].id) {
+      if (wasDefault) {
         setWorkspace("defaultWorkspaceId", fallbackWorkspace.id);
       }
     });
@@ -256,6 +274,28 @@ export default function Dashboard() {
     });
   };
 
+  const [removedChart, setRemovedChart] = createSignal<{
+    workspaceId: string;
+    preset: WorkspacePreset;
+    panel: ChartPanelConfig;
+    index: number;
+  }>();
+  const undoChartRemoval = () => {
+    const last = removedChart();
+    if (!last || !canAddChart() || last.workspaceId !== activeWorkspace().id ||
+        last.preset !== activeWorkspace().selectedPreset) return;
+    const panels = [...activePresetState().panels];
+    panels.splice(last.index, 0, last.panel);
+    const index = activeWorkspaceIndex();
+    const layout = reconcileWorkspaceLayout(last.preset, activePresetState().layout, panels.length);
+    batch(() => {
+      setWorkspace("workspaces", index, "presets", last.preset, "panels", panels);
+      setWorkspace("workspaces", index, "presets", last.preset, "layout", layout);
+      setWorkspace("workspaces", index, "activePanelId", last.panel.id);
+      setRemovedChart(undefined);
+    });
+  };
+
   const handleRemovePanel = (panelId: string) => {
     const workspaceIndex = activeWorkspaceIndex();
     const preset = workspace.workspaces[workspaceIndex].selectedPreset;
@@ -265,6 +305,9 @@ export default function Dashboard() {
       return;
     }
 
+    const index = currentPanels.findIndex((panel) => panel.id === panelId);
+    if (index < 0) return;
+    setRemovedChart({ workspaceId: activeWorkspace().id, preset, panel: currentPanels[index], index });
     const nextPanels = currentPanels.filter((panel) => panel.id !== panelId);
     const nextLayout = reconcileWorkspaceLayout(
       preset,
@@ -347,6 +390,16 @@ export default function Dashboard() {
         </>
       }
     >
+      {removed() && <div class="flex items-center gap-4 rounded-md border border-white/10 px-4 py-2 text-sm">
+        <span role="status">Removed {removed()!.item.name}.</span>
+        <button class="app-button-compact-secondary" onClick={undoRemoval}>Undo</button>
+      </div>}
+      {removedChart()?.workspaceId === activeWorkspace().id && removedChart()?.preset === activeWorkspace().selectedPreset && canAddChart() && (
+        <div class="flex items-center gap-4 rounded-md border border-white/10 px-4 py-2 text-sm">
+          <span role="status">Removed {removedChart()!.panel.query.symbol} · {removedChart()!.panel.query.interval}</span>
+          <button class="app-button-compact-secondary" onClick={undoChartRemoval}>Undo chart removal</button>
+        </div>
+      )}
       {launchNotice() ? (
         <div class="rounded-2xl border border-green-700/70 bg-green-950/70 px-4 py-3 text-sm text-green-200 shadow-[0_12px_30px_rgba(0,0,0,0.2)]">
           {launchNotice()}
