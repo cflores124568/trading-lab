@@ -22,6 +22,7 @@ node_modules/
 .next/
 # Local Codex/style notes
 docs/*
+!docs/adr/
 !docs/CPP_KERNEL.md
 !docs/MCP.md
 !docs/DEPLOYMENT.md
