@@ -2,11 +2,17 @@
 
 [![CI](https://github.com/cflores124568/trading-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cflores124568/trading-lab/actions/workflows/ci.yml)
 
-Trading Lab is a full-stack futures trading simulator and backtesting platform built around a specific question: what is the difference between passing prop-firm evaluation rules and being consistently net profitable overall?
+Trading Lab simulates futures trades. [AI agents using MCP](PHASE_3D.md) can inspect a session and add an audited note. They cannot place orders, approve trades or change risk limits.
 
-I started building this after running into that gap in my own trading. I could pass evaluation-style constraints, but that did not automatically translate into a durable edge. I wanted tooling that could do more than report headline PnL, so I built a system for loading historical futures data, running bar-by-bar backtests, evaluating runs against prop-firm rules, comparing saved results, and replaying market history interactively.
+The [paper runner](PHASE_3C.md) checks autonomous proposals against deterministic risk rules. In approval mode, it pauses until a person accepts or rejects the proposal. Postgres records decisions, fills and approval receipts. A retry cannot execute the same approval twice.
+
+If a worker dies, [another worker can take over](PHASE_3E.md) after the first worker’s lease expires. [CI](.github/workflows/ci.yml) runs concurrent approval and worker recovery tests against real Postgres.
 
 The SolidJS frontend calls a FastAPI backend. A C++ kernel runs backtests, and PostgreSQL with TimescaleDB stores market data and research results. Execution stays within simulation and paper trading.
+
+## Why I built it
+
+I kept missing the New York session while working at TruLuxe, so I wanted a way to replay those mornings after work. I could pass a prop firm evaluation and still struggle to turn a consistent profit. Trading Lab started as a way to see which trades passed the rules and what they actually earned after costs.
 
 ## Try a replay in 30 seconds
 
@@ -51,7 +57,7 @@ Current replay scope:
 - standalone replay sessions can be launched from any supported symbol and date range
 - manual trade actions are simulated during replay and can be saved/resumed later
 
-## Why It Exists
+## Prop-firm focus
 
 Trading Lab is not meant to be a generic chart dashboard. It is built around prop-firm style evaluation.
 
