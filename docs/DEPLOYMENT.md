@@ -77,7 +77,7 @@ aws sts get-caller-identity
 terraform_session -chdir=infra/bootstrap init
 terraform_session -chdir=infra/bootstrap plan -out=bucket.tfplan
 terraform_session -chdir=infra/bootstrap show bucket.tfplan
-# Expect seven additions. Verify your IAM user, bucket controls and lock path.
+# Expect eight additions. Check user trust, bucket controls, lock path and secret deny.
 # Only after review, the operator runs
 terraform_session -chdir=infra/bootstrap apply bucket.tfplan
 bucket=$(terraform_session -chdir=infra/bootstrap output -raw bucket)
@@ -98,11 +98,13 @@ TerraformReadOnly has AWS ReadOnlyAccess and can put and delete only
 demo/terraform.tfstate.tflock in this bucket. Keep locking enabled.
 The role cannot write state. Reserve admin operations for the operator.
 
-Planning never fetches POSTGRES_PASSWORD and needs no extra KMS grant.
-[AWS ReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html)
-includes ssm:Get* and the [default Parameter Store key](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-setting-up.html)
-can allow account principals to decrypt values. Treat the planning role
-as sensitive. The instance retrieves the value at boot.
+TerraformReadOnly cannot read Trading Lab secrets under /trading-lab/ in
+this account in any region. An explicit deny overrides ReadOnlyAccess for
+single, batch, path and history reads. It also blocks path queries at /
+and /trading-lab because [recursive parent queries](https://docs.aws.amazon.com/java/api/latest/software/amazon/awssdk/services/ssm/model/GetParametersByPathRequest.html)
+can expose descendants. Terraform has no aws_ssm_parameter data source.
+Only the instance fetches the password during boot. Planning needs no
+additional KMS grant.
 
 ## Create the secret once (operator only)
 
@@ -119,6 +121,23 @@ openssl rand -hex 32 | tr -d '\n' | aws ssm put-parameter \
   --name /trading-lab/demo/POSTGRES_PASSWORD --type SecureString \
   --tier Standard --value file:///dev/stdin
 ```
+
+## Verify the planning role
+
+After the operator creates the parameter, confirm the caller ARN contains
+assumed-role/TerraformReadOnly/ in the intended account. Then run the read
+check. Standard output is discarded to keep the value hidden if it succeeds.
+
+```bash
+export AWS_PROFILE=trading-lab-readonly
+aws sts get-caller-identity --profile trading-lab-readonly
+aws ssm get-parameter --name /trading-lab/demo/POSTGRES_PASSWORD --with-decryption \
+  --profile trading-lab-readonly > /dev/null
+```
+
+Require **AccessDenied** (or AccessDeniedException) for ssm:GetParameter
+with an explicit deny. Stop on success, ParameterNotFound, a login failure
+or any other result. A KMS error alone does not verify the SSM policy.
 
 ## Plan and launch
 

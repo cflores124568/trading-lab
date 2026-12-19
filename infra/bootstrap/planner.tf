@@ -40,3 +40,32 @@ resource "aws_iam_role_policy" "lock" {
 output "planner_role_arn" {
   value = aws_iam_role.planner.arn
 }
+
+resource "aws_iam_role_policy" "deny_demo_secrets" {
+  role = aws_iam_role.planner.id
+  name = "DenyTradingLabParameterReads"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Deny"
+        Action = [
+          "ssm:GetParameter",
+          "ssm:GetParameters",
+          "ssm:GetParametersByPath",
+          "ssm:GetParameterHistory"
+        ]
+        Resource = "arn:aws:ssm:*:${data.aws_caller_identity.operator.account_id}:parameter/trading-lab/*"
+      },
+      # Recursive path reads are authorized on the requested parent.
+      {
+        Effect = "Deny"
+        Action = "ssm:GetParametersByPath"
+        Resource = [
+          "arn:aws:ssm:*:${data.aws_caller_identity.operator.account_id}:parameter/",
+          "arn:aws:ssm:*:${data.aws_caller_identity.operator.account_id}:parameter/trading-lab"
+        ]
+      }
+    ]
+  })
+}
