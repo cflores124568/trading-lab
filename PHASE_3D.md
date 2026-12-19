@@ -46,7 +46,7 @@ control surface. Run it from `backend/` with:
 ./venv/bin/python mcp_server.py
 ```
 
-See [`docs/MCP.md`](docs/MCP.md) for the checked-in Codex configuration,
+See [`docs/MCP.md`](docs/MCP.md) for a sample Codex configuration,
 resource URIs, restart flow, and safety boundary.
 
 ## Deferred controls
