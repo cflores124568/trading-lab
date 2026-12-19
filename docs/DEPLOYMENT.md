@@ -1,180 +1,232 @@
-# Deployment Notes
+# Rebuild the AWS demo
 
-## AWS EC2 Demo Deployment
+The [Terraform stack](../infra/) creates a separate IPv4 VPC, public subnet,
+internet route, Elastic IP and Ubuntu 24.04 ARM64 instance. Only Nginx
+accepts inbound traffic on TCP 80. It serves SolidJS and proxies /api to
+FastAPI. TimescaleDB, the API and both workers stay on the Compose network.
+HTTP is public and unauthenticated. Use demo data only.
 
-The repository now has a root `compose.yaml` that runs the complete demo on one
-host:
+The original trading-lab host at 18.208.247.42 stays outside both states.
+Do not import it or reuse its security group. See [ADR 004](adr/004-rebuild-demo.md)
+and [ADR 005](adr/005-session-manager.md).
 
-- Nginx serves the SolidJS production build on port 80
-- Nginx proxies relative `/api/*` requests to FastAPI on the private Compose network
-- FastAPI runs with one Uvicorn worker to fit a small burstable instance
-- the paper and Alpha Lab workers run as separate processes
-- TimescaleDB stores application and market data in the named `pgdata` volume
+## Budget and prerequisites
 
-Only Nginx is published to the host. FastAPI and TimescaleDB must not be exposed
-directly to the internet.
+No known Free Plan exclusion for this configuration. Check credits, plan
+expiry (2027-02-27), EC2 vCPU and public IPv4 quotas before running two
+hosts. Check that the selected Canonical image is Free Tier eligible.
+For 730 hours in us-east-1 before credits, excluding the old host and tax:
 
-### EC2 shape
+| Item | Calculation | USD/month |
+| --- | --- | ---: |
+| [Linux t4g.small](https://aws.amazon.com/ec2/instance-types/t4/) | 730 × $0.0168, Standard credits | 12.26 |
+| [Encrypted gp3](https://aws.amazon.com/ebs/pricing/) | 30 GiB × $0.08, baseline throughput and IOPS | 2.40 |
+| [One Elastic IP](https://aws.amazon.com/vpc/pricing/) | 730 × $0.005, including idle hours | 3.65 |
+| [S3 Standard](https://aws.amazon.com/s3/pricing/) | $0.023/GB including versions, $0.005/1k PUT/LIST and $0.0004/1k GET | <0.01 at 100 MB, 500 writes/lists and 1k reads |
+| [Internet egress](https://aws.amazon.com/ec2/pricing/on-demand/) | first 100 GB/month shared across services, then typically $0.09/GB | 0 within allowance |
+| [KMS requests](https://aws.amazon.com/kms/pricing/) | AWS-managed keys, $0.03/10k eligible symmetric requests beyond free allowance | 0 at demo volume |
 
-For the current AWS Free Plan deployment, use an Ubuntu 24.04 ARM64
-`t4g.small` in `us-east-1`, configured in Standard CPU-credit mode. The complete
-five-container stack used about 505 MiB at rest and peaked around 531 MiB during
-a 50,000-bar backtest in local ARM64 testing, so 2 GiB of RAM plus a 2 GiB swap
-file is enough for this single-user demo. Re-measure before adding concurrency
-or additional workers.
+Allow about **$18.32/month** with light usage. Versioned state and lock
+objects accumulate. [Session Manager and standard parameters](https://aws.amazon.com/systems-manager/pricing/)
+at standard throughput, IAM, basic metrics and this VPC routing add no
+fixed charge. No scheduled snapshots. Keep independent database backups.
 
-Give the instance 30 GiB of encrypted gp3 storage. The pinned TimescaleDB image
-is multi-architecture, so ARM is supported; the reason not to use RDS
-PostgreSQL is that RDS does not offer the TimescaleDB extension required by
-`backend/db/schema.sql`.
+Use Terraform 1.13.5, AWS CLI v2 with the Session Manager plugin, Git,
+OpenSSL and an authorized operator profile. Run from the repo root in Bash.
+Use the same region for both roots and the parameter. Keep state, plans,
+credentials and dumps private. The commands below are for the operator.
 
-Security-group ingress:
+## Bootstrap once
 
-- TCP 22 from the operator's current public IP only
-- TCP 80 from `0.0.0.0/0` and `::/0`
-- TCP 443 from `0.0.0.0/0` and `::/0` only after TLS is configured
-- no public rules for 8000 or 5432
-
-### First boot
-
-SSH into the instance, then install Docker from Docker's official Ubuntu
-repository. Add the login user to the `docker` group and start a fresh shell.
-Create swap before building the images:
+Skip creation when a state bucket already exists. Record its name outside
+the repo. The first run needs local state until S3 exists.
 
 ```bash
-sudo fallocate -l 2G /swapfile
-sudo chmod 600 /swapfile
-sudo mkswap /swapfile
-sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+umask 077
+export AWS_REGION=us-east-1 TF_VAR_region=us-east-1
+aws sts get-caller-identity
+terraform -chdir=infra/bootstrap init
+terraform -chdir=infra/bootstrap validate
+terraform -chdir=infra/bootstrap plan -out=bucket.tfplan
+# Review three additions, then approve by running this yourself
+terraform -chdir=infra/bootstrap apply bucket.tfplan
+bucket=$(terraform -chdir=infra/bootstrap output -raw bucket)
+echo "$bucket"
 ```
 
-Clone and start the application:
+Allow 15 minutes for first-time S3 versioning propagation. Migrate the
+bootstrap state too. On a fresh checkout with an existing bucket, set
+bucket to its recorded name and use init without -migrate-state below.
+Check that state list returns the three bucket resources before proceeding.
 
 ```bash
-git clone git@github.com:cflores124568/trading-lab.git
-cd trading-lab
-cp .env.deploy.example .env
-nano .env
-docker compose config --quiet
-docker compose up -d --build
+cp infra/bootstrap/backend.tf.example infra/bootstrap/backend.tf
+terraform -chdir=infra/bootstrap init -migrate-state \
+  -backend-config="bucket=$bucket" -backend-config="region=$AWS_REGION"
+terraform -chdir=infra/bootstrap state list
+```
+
+Both roots use separate encrypted keys and native S3 locking. Grant operators
+ListBucket and GetObject/PutObject on the two state keys and their .tflock
+objects, plus DeleteObject on locks. Restrict bucket administration to
+bootstrap operators. Never disable locking to work around another writer.
+
+## Create the secret once
+
+Generate a URL-safe password without putting its value in command arguments,
+Git, Terraform or user data. Disable shell tracing. Omit KeyId to use
+alias/aws/ssm. Reuse the existing parameter on rebuild. Changing it alone
+does not rotate an initialized PostgreSQL role.
+
+```bash
+set +x
+set -o pipefail
+openssl rand -hex 32 | tr -d '\n' | aws ssm put-parameter \
+  --name /trading-lab/demo/POSTGRES_PASSWORD --type SecureString \
+  --tier Standard --value file:///dev/stdin
+```
+
+## Plan and launch
+
+Use a reviewed commit already on public main. Record the SHA with the
+bucket name and reuse it for subsequent plans. The revision selects first
+boot code. Changing it requests replacement, blocked by prevent_destroy.
+New AMIs are selected on creation only. Back up and plan a separate
+migration before explicitly removing that guard for replacement.
+
+```bash
+git fetch origin main
+export TF_VAR_revision=$(git rev-parse origin/main)
+terraform fmt -check -recursive infra
+terraform -chdir=infra init -backend-config="bucket=$bucket" -backend-config="region=$AWS_REGION"
+terraform -chdir=infra validate
+terraform -chdir=infra plan -out=demo.tfplan
+terraform -chdir=infra show demo.tfplan
+# First launch only, expect 12 adds and no changes or destroys.
+# Review account, AMI, alias/aws/ebs, ingress and role before applying.
+terraform -chdir=infra apply demo.tfplan
+id=$(terraform -chdir=infra output -raw instance_id)
+ip=$(terraform -chdir=infra output -raw public_ip)
+aws ssm start-session --target "$id"
+```
+
+The EIP attaches after launch. Cloud-init waits for networking, installs
+Docker from its Ubuntu repository, enables the SSM agent, creates 2 GiB
+swap, checks out the revision and writes a root-only .env. Docker admins
+can read container secrets. Avoid dumping Compose configuration or env.
+In the new Session Manager shell run:
+
+```bash
+sudo -i
+cloud-init status --wait --long
+cd /opt/trading-lab
+swapon --show
 docker compose ps
-curl http://127.0.0.1/healthz
+curl -fsS http://127.0.0.1/healthz
 ```
 
-Generate `POSTGRES_PASSWORD` with a password manager or `openssl rand -hex
-32`. Do not reuse the local `trading` password. The first database start runs
-`backend/db/schema.sql`; later container restarts preserve the named volume.
-Never run `docker compose down -v` against a deployment whose data matters.
+Expect five healthy services. Inspect /var/log/cloud-init-output.log and
+docker compose logs --tail=100 api locally if needed. If SSM never connects,
+check the profile, route, EIP, agent and EC2 system log. The first DB start
+loads backend/db/schema.sql. Market history needs a restore or ingestion.
+Never run docker compose down -v. The pgdata volume lives on the root disk
+and will be lost on termination.
 
-After the instance works over HTTP, add a stable hostname and TLS. Do not
-describe the deployment as HTTPS or production-hardened on a resume until that
-is actually complete.
+## Cutover
 
-### Operations
+1. Arrange a quiet window. Pause user activity and confirm no running paper
+   sessions or queued research jobs. A dump is a point-in-time copy. Writes
+   on the old public IP after it starts will not follow. If writes continue,
+   defer cutover and repeat into another fresh database. Verify Postgres 16,
+   matching TimescaleDB versions and default user/database on both hosts.
+   Check free disk for the restore. Inventory any separate backend/data
+   inputs and back them up independently. A database dump excludes files.
+2. On the operator machine use the old host's existing SSH access and actual
+   Compose directory. This reads the old database without changing its stack.
+   Store the archive on encrypted storage. Use PostgreSQL 16 client tools.
 
 ```bash
-docker compose ps
-docker compose logs --tail=100 api
-docker compose logs --tail=100 db
-docker compose pull
-docker compose up -d --build
+umask 077
+dump=$(mktemp "$HOME/trading-lab.XXXXXXXX")
+ssh -T ubuntu@18.208.247.42 'cd ~/trading-lab && docker compose exec -T db pg_dump -U trading -d trading_lab -Fc' > "$dump" &&
+  pg_restore --list "$dump" >/dev/null && shasum -a 256 "$dump"
 ```
 
-Back up the `pgdata` volume before instance replacement or destructive database
-maintenance. EC2 termination and EBS deletion settings should be reviewed
-before relying on the host for durable data.
+3. Stop on any error. In the **new** root session in /opt/trading-lab,
+   stop writers and create a separate empty target. Keep db running.
 
-## Alternative Managed-Platform Deployment
+```bash
+docker compose stop web api paper_runner research_worker
+docker compose exec -T db createdb -U trading -T template0 restored_demo
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$(docker compose ps -q db)"
+```
 
-If maintaining a single EC2 host stops being useful, an alternative deployment
-shape is:
+4. In a second local terminal with the same region and new instance ID,
+   substitute the printed container IP for DB_IP. Keep this session open.
+   This tunnel requires operator permission for the forwarding document.
 
-- static frontend on something like Vercel, Netlify, or Cloudflare Pages
-- containerized FastAPI backend and paper-runner worker on something like Render, Fly.io, or Railway
-- managed Postgres/TimescaleDB behind the backend
+```bash
+aws ssm start-session --target "$id" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters '{"host":["DB_IP"],"portNumber":["5432"],"localPortNumber":["15432"]}'
+```
 
-I would not try to turn this into a pure frontend app. Too much important stuff
-needs a real server.
+5. In the original local Bash shell, use the [Timescale logical restore procedure](https://docs.timescale.com/self-hosted/latest/backup-and-restore/logical-backup/).
+   Use one job. If anything fails leave services stopped and investigate.
+   Compare counts and latest bar time with the source before switching.
 
-## Why The Backend Stays Real
+```bash
+(
+  set -e
+  set +x
+  export PGHOST=127.0.0.1 PGPORT=15432 PGUSER=trading PGDATABASE=restored_demo
+  PGPASSWORD=$(aws ssm get-parameter --name /trading-lab/demo/POSTGRES_PASSWORD \
+    --with-decryption --query Parameter.Value --output text)
+  export PGPASSWORD
+  psql -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS timescaledb'
+  psql -X -v ON_ERROR_STOP=1 -c 'SELECT timescaledb_pre_restore()'
+  pg_restore --exit-on-error --no-owner --no-privileges -d restored_demo "$dump"
+  psql -X -v ON_ERROR_STOP=1 -c 'SELECT timescaledb_post_restore()'
+  psql -X -c 'SELECT count(*), max(ts) FROM ohlcv_1m' \
+    -c 'SELECT count(*) FROM backtests' -c 'SELECT count(*) FROM replay_sessions'
+)
+```
 
-The backend is doing more than serving JSON for fun:
+6. Close the tunnel. On the new host only, switch Compose to the restored
+   database. The initial trading_lab database remains available.
 
-- it protects private ingestion credentials like Databento keys
-- it proxies `yfinance` requests so the browser isn't talking to third-party APIs directly
-- it owns DB access and TimescaleDB queries
-- it persists backtests and replay sessions
-- it can build and run the C++ pybind11 kernel in the same environment
+```bash
+echo 'POSTGRES_DB=restored_demo' >> .env
+docker compose up -d --wait
+docker compose ps
+```
 
-That makes the "hybrid" shape the sane one here, not a compromise.
+7. From outside AWS run `curl -fsS "http://$ip/healthz"` and expect ok.
+   This checks Nginx only. Browse symbols and historical charts, open a
+   restored backtest, run and save a new backtest and reopen it after reload.
+   Launch a standalone replay, advance bars, save, leave and resume at the
+   saved position. Verify a migrated replay too.
+8. Update shared links to the Elastic IP only after checks pass. If they
+   fail, keep or revert links to the old IP. Preserve new writes separately
+   and reconcile them before another switch. Retain the old instance until
+   satisfied. Save a fresh verified dump of restored_demo off-host.
+9. **Operator only.** In EC2 us-east-1 confirm the old Name trading-lab,
+   ID i-05c073069cd89efa8, zone us-east-1c and IP 18.208.247.42. Compare
+   against Terraform outputs. Review attached disks and deletion settings,
+   confirm backups, select only that old ID, choose Instance state → Terminate
+   and confirm. Check for retained volumes or idle addresses and verify the
+   new URL again. Terraform never performs this retirement.
 
-## Recommended First Hosted Setup
+## Capacity and later work
 
-For the first recruiter-friendly demo, I would keep it simple:
+Local ARM64 measurements for the five containers were 505 MiB idle and
+531 MiB during a 50,000-bar backtest. About 1.48 GiB remains before OS,
+Docker, cache and build overhead. Measure under load before adding one
+Phase 5B worker using the existing x-backend Compose anchor. Swap is a
+fallback. Keep one Uvicorn worker.
 
-1. Deploy the frontend as a static site.
-2. Deploy the backend from `backend/Dockerfile`.
-3. Deploy a second service from the same image with `python paper_runner_worker.py` as its command.
-4. Use a managed Postgres instance with Timescale support if available.
-5. Point both backend processes at that DB with `DATABASE_URL`.
-6. Add a frontend rewrite or proxy so `/api/*` reaches the backend.
-
-That last one matters because the frontend currently calls relative `/api`
-routes in `frontend/src/services/api.ts`.
-
-## Frontend Hosting Notes
-
-The frontend is a normal Vite + SolidJS app. Static hosting is the easy part.
-
-The only thing you have to be careful with is API routing. Local dev already
-proxies `/api` through Vite, but production needs the same idea implemented with
-hosting rewrites or by serving the frontend and backend behind one shared domain.
-
-## Backend Hosting Notes
-
-`backend/Dockerfile` is already pointed in the right direction:
-
-- it installs Python dependencies
-- it tries to build the C++ kernel during the image build
-- it copies any compiled `backtest_core*.so` into the app root
-- it starts FastAPI with Uvicorn
-
-That means a container platform is the path of least pain here.
-
-The API and paper runner deliberately use separate processes. The API records
-runner intent; `paper_runner_worker.py` acquires expiring PostgreSQL leases and
-advances sessions. Do not run paper execution inside Uvicorn workers. Multiple
-runner replicas are safe because lease acquisition is atomic, but one replica
-is enough for the current workload.
-
-## Database Notes
-
-Trading Lab is not just a stateless API. The database matters for:
-
-- historical OHLCV bars in `ohlcv_1m`
-- saved backtests
-- saved replay sessions
-- symbol metadata
-
-For local dev, Docker handles that. In hosted environments, use managed
-Postgres/Timescale instead of trying to fake it with files or in-memory state.
-
-## What I Would Avoid
-
-- putting Databento access in the browser
-- pretending parquet files are the production database
-- shipping a frontend-only demo that breaks the moment replay persistence matters
-- overcomplicating the first deployment with Kubernetes or a bunch of sidecars
-
-## Good Demo Goal
-
-The first hosted version does not need to be perfect. It just needs to prove the
-stack is real:
-
-- browse symbols from the DB
-- run backtests
-- save and compare them
-- launch and resume standalone replay sessions
-
-That is already more convincing than a fake dashboard with no persistence behind it.
+Later, scope Bedrock access through the instance role without API keys.
+IMDSv2 currently limits responses to one hop. Design container isolation
+before enabling worker access to role credentials. Keep paid-model views
+read-only on the public demo and restrict new runs to operators. Caddy
+with 443, GitHub OIDC deployments over SSM and monitoring are separate changes.
