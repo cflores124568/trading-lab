@@ -6,7 +6,27 @@ Trading Lab is a full-stack futures trading simulator and backtesting platform b
 
 I started building this after running into that gap in my own trading. I could pass evaluation-style constraints, but that did not automatically translate into a durable edge. I wanted tooling that could do more than report headline PnL, so I built a system for loading historical futures data, running bar-by-bar backtests, evaluating runs against prop-firm rules, comparing saved results, and replaying market history interactively.
 
-Today, Trading Lab is a real product-shaped system with a SolidJS frontend, a FastAPI backend, a C++ backtest kernel, and PostgreSQL plus TimescaleDB for time-series market data and persistence.
+The SolidJS frontend calls a FastAPI backend. A C++ kernel runs backtests, and PostgreSQL with TimescaleDB stores market data and research results. Execution stays within simulation and paper trading.
+
+## Try a replay in 30 seconds
+
+Run this standalone Phase 5A prototype from the repository root with Python 3.10+. It uses synthetic prices and a rule-based policy, so you can inspect decision timing without credentials or Docker.
+
+```bash
+python3 backend/agent_gym.py --play  # choose each action
+python3 backend/agent_gym.py         # compare with the baseline
+```
+
+Watch the gap between the decision price and the next open. [Walk through the fills and tests](PHASE_5A.md) or [set up the full application](#local-setup).
+
+## Engineering milestones
+
+| Stage | What to inspect |
+| --- | --- |
+| Foundations | [Backtest kernel and Python fallback](docs/CPP_KERNEL.md), [prop-firm evaluation](docs/PROP_FIRM_RULES.md), [replay and persistence](#system-design) |
+| Phase 3 · Paper trading | [Operator workflow](docs/PAPER_TRADING_GUIDE.md), [3B runner checks](PAPER_RUNNER_3B_CHECKLIST.md), [3C risk and approvals](PHASE_3C.md), [3D MCP](PHASE_3D.md), [3E worker recovery](PHASE_3E.md), [3F event ordering](PHASE_3F.md) |
+| [Phase 4 · Alpha Lab](PHASE_4_ROADMAP.md) | [4A trial ledger](PHASE_4A.md), [4B holdout evaluation](PHASE_4B.md), [4C search worker](PHASE_4C.md), [4D operator UI](PHASE_4D.md), [4E hypothesis validation](PHASE_4E.md), [4F paper qualification](PHASE_4F.md) |
+| [Phase 5 · Agent practice](PHASE_5_ROADMAP.md) | [5A offline prototype](PHASE_5A.md) runs today. Historical agent replay, model integration and benchmarking are planned. |
 
 ## What It Does
 
@@ -116,18 +136,8 @@ Data layer:
 - [`docs/PROP_FIRM_RULES.md`](docs/PROP_FIRM_RULES.md) spells out what the evaluator actually checks today, including a couple rules that exist in presets but are not fully enforced yet
 - [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) lays out the clean split between static frontend hosting and a containerized backend + database
 - [`docs/openapi.json`](docs/openapi.json) is the committed API spec (the deployed host doesn't serve `/docs`); regenerate it from `backend/` with `./venv/bin/python scripts/export_openapi.py`
-- [`PHASE_3C.md`](PHASE_3C.md) records the frozen agent-ready paper core, policy modes, pre-trade risk gate, durable scorecard, and restart-safe approvals
-- [`PHASE_3D.md`](PHASE_3D.md) tracks the MCP research plane, audited paper notes, and the safety boundary for future control tools
-- [`PHASE_3E.md`](PHASE_3E.md) records durable paper-runner ownership, leases, heartbeats, and stale-worker takeover
-- [`PHASE_3F.md`](PHASE_3F.md) freezes the source-neutral BBO/trade event boundary before Databento MBP-1 ingestion
-- [`PHASE_4_ROADMAP.md`](PHASE_4_ROADMAP.md) is the canonical Alpha Lab sequence from research persistence through forward paper qualification
-- [`PHASE_4A.md`](PHASE_4A.md) records the Alpha Lab research contracts, chronological partition rules, durable trial ledger, and Phase 4A safety boundary
-- [`PHASE_4B.md`](PHASE_4B.md) records leakage-resistant validation, robustness gates and scoring, finalist freezing, and sealed-holdout semantics
-- [`PHASE_4C.md`](PHASE_4C.md) records deterministic budgeted search, PostgreSQL campaign leases, restart-safe progress, and the Alpha Lab worker runtime
-- [`PHASE_4D.md`](PHASE_4D.md) records the Alpha Lab operator screens, bounded launch review, evidence inspection, and manual validated-candidate promotion boundary
-- [`PHASE_4E.md`](PHASE_4E.md) records bounded agent hypothesis proposals, static allowlist validation, durable attempt accounting, deterministic trial compilation, and the human execution boundary
-- [`PHASE_4F.md`](PHASE_4F.md) records the explicit Alpha Lab paper handoff, shadow-first evidence protocol, diagnostics, and durable qualification or rejection outcome
-- [`docs/MCP.md`](docs/MCP.md) explains Codex connection setup, MCP resources, and the narrow control safety boundary
+- [Paper runner handoff](PAPER_RUNNER_PHASE_3B.md) records the original reliability goals. See [engineering milestones](#engineering-milestones) for later phase records.
+- [MCP research tools](PHASE_3D.md) describes the read surface and audited paper notes
 
 ## Core Features
 
@@ -336,6 +346,4 @@ Near-term roadmap:
 
 The next operational milestone is longer paper-worker and database soak testing; live brokerage execution remains outside the current roadmap.
 
-## Resume-Friendly Summary
-
-Trading Lab is a full-stack futures backtesting and replay platform built with SolidJS, FastAPI, C++, and PostgreSQL/TimescaleDB. It supports historical market-data ingestion, bar-by-bar strategy backtesting, prop-firm rule evaluation, saved run persistence, side-by-side comparison, and interactive replay on historical futures data.
+The [Phase 5 roadmap](PHASE_5_ROADMAP.md) tracks the separate agent practice workstream.
