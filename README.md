@@ -1,5 +1,7 @@
 # Trading Lab
 
+[![CI](https://github.com/cflores124568/trading-lab/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cflores124568/trading-lab/actions/workflows/ci.yml)
+
 Trading Lab is a full-stack futures trading simulator and backtesting platform built around a specific question: what is the difference between passing prop-firm evaluation rules and being consistently net profitable overall?
 
 I started building this after running into that gap in my own trading. I could pass evaluation-style constraints, but that did not automatically translate into a durable edge. I wanted tooling that could do more than report headline PnL, so I built a system for loading historical futures data, running bar-by-bar backtests, evaluating runs against prop-firm rules, comparing saved results, and replaying market history interactively.
