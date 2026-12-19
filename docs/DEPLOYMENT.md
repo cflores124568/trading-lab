@@ -6,7 +6,8 @@ accepts inbound traffic on TCP 80. It serves SolidJS and proxies /api to
 FastAPI. TimescaleDB, the API and both workers stay on the Compose network.
 HTTP is public and unauthenticated. Use demo data only.
 
-The original trading-lab host at 18.208.247.42 stays outside both states.
+The new demo, state bucket and password parameter use Northern California
+(us-west-1). The original trading-lab host in Virginia (us-east-1) at 18.208.247.42 stays outside both states.
 Do not import it or reuse its security group. See [ADR 004](adr/004-rebuild-demo.md)
 and [ADR 005](adr/005-session-manager.md).
 
@@ -15,18 +16,18 @@ and [ADR 005](adr/005-session-manager.md).
 No known Free Plan exclusion for this configuration. Check credits, plan
 expiry (2027-02-27), EC2 vCPU and public IPv4 quotas before running two
 hosts. Check that the selected Canonical image is Free Tier eligible.
-For 730 hours in us-east-1 before credits, excluding the old host and tax:
+For 730 hours in us-west-1 before credits, excluding the old host and tax:
 
 | Item | Calculation | USD/month |
 | --- | --- | ---: |
-| [Linux t4g.small](https://aws.amazon.com/ec2/instance-types/t4/) | 730 × $0.0168, Standard credits | 12.26 |
-| [Encrypted gp3](https://aws.amazon.com/ebs/pricing/) | 30 GiB × $0.08, baseline throughput and IOPS | 2.40 |
+| [Linux t4g.small](https://aws.amazon.com/ec2/instance-types/t4/) | 730 × $0.0200, Standard credits | 14.60 |
+| [Encrypted gp3](https://aws.amazon.com/ebs/pricing/) | 30 GiB × $0.096, baseline throughput and IOPS | 2.88 |
 | [One Elastic IP](https://aws.amazon.com/vpc/pricing/) | 730 × $0.005, including idle hours | 3.65 |
-| [S3 Standard](https://aws.amazon.com/s3/pricing/) | $0.023/GB including versions, $0.005/1k PUT/LIST and $0.0004/1k GET | <0.01 at 100 MB, 500 writes/lists and 1k reads |
+| [S3 Standard](https://aws.amazon.com/s3/pricing/) | $0.026/GB including versions, $0.0055/1k PUT/LIST and $0.00044/1k GET | <0.01 at 100 MB, 500 writes/lists and 1k reads |
 | [Internet egress](https://aws.amazon.com/ec2/pricing/on-demand/) | first 100 GB/month shared across services, then typically $0.09/GB | 0 within allowance |
 | [KMS requests](https://aws.amazon.com/kms/pricing/) | AWS-managed keys, $0.03/10k eligible symmetric requests beyond free allowance | 0 at demo volume |
 
-Allow about **$18.32/month** with light usage. Versioned state and lock
+Allow about **$21.14/month** with light usage. Versioned state and lock
 objects accumulate. [Session Manager and standard parameters](https://aws.amazon.com/systems-manager/pricing/)
 at standard throughput, IAM, basic metrics and this VPC routing add no
 fixed charge. No scheduled snapshots. Keep independent database backups.
@@ -59,7 +60,7 @@ the export output. Define the helper in each shell that runs Terraform.
 ```bash
 umask 077
 set +x
-export AWS_REGION=us-east-1 TF_VAR_region=us-east-1
+export AWS_REGION=us-west-1 TF_VAR_region=us-west-1
 terraform_session() (
   set +x
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN

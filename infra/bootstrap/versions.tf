@@ -10,7 +10,7 @@ terraform {
 
 variable "region" {
   type    = string
-  default = "us-east-1"
+  default = "us-west-1"
 }
 
 provider "aws" {
