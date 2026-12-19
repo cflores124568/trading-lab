@@ -31,47 +31,80 @@ objects accumulate. [Session Manager and standard parameters](https://aws.amazon
 at standard throughput, IAM, basic metrics and this VPC routing add no
 fixed charge. No scheduled snapshots. Keep independent database backups.
 
-Use Terraform 1.13.5, AWS CLI v2 with the Session Manager plugin, Git,
-OpenSSL and an authorized operator profile. Run from the repo root in Bash.
-Use the same region for both roots and the parameter. Keep state, plans,
-credentials and dumps private. The commands below are for the operator.
+Use Terraform 1.13.5, a current AWS CLI v2 with [aws login](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html),
+the Session Manager plugin, Git and OpenSSL. Run from the repo root in Bash.
+Keep credentials, state, plans and dumps private. Before bootstrap, anyone
+can check both configurations without AWS credentials or backend access.
 
-## Bootstrap once
+```bash
+terraform fmt -check -recursive infra
+for root in infra/bootstrap infra; do
+  terraform -chdir="$root" init -backend=false -lockfile=readonly &&
+    terraform -chdir="$root" validate || break
+done
+```
 
-Skip creation when a state bucket already exists. Record its name outside
-the repo. The first run needs local state until S3 exists.
+## Bootstrap once (operator only)
+
+The operator uses trading-lab-admin for bootstrap and applies. Use the
+same IAM user for every bootstrap operation. The trust policy takes the
+exact caller ARN and rejects root and role sessions. Check it before
+applying, including on later runs when another user could change trust.
+
+The Bash helper below lets the pinned Terraform backend and provider use
+CLI login sessions even without native login support. It passes temporary
+credentials only to the command subshell. Keep tracing off and never print
+the export output. Define the helper in each shell that runs Terraform.
 
 ```bash
 umask 077
+set +x
 export AWS_REGION=us-east-1 TF_VAR_region=us-east-1
-aws sts get-caller-identity
-terraform -chdir=infra/bootstrap init
-terraform -chdir=infra/bootstrap validate
-terraform -chdir=infra/bootstrap plan -out=bucket.tfplan
-# Review three additions, then approve by running this yourself
-terraform -chdir=infra/bootstrap apply bucket.tfplan
-bucket=$(terraform -chdir=infra/bootstrap output -raw bucket)
-echo "$bucket"
+terraform_session() (
+  set +x
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  session=$(aws configure export-credentials --profile "${AWS_PROFILE:?}" --format env) || exit 1
+  eval "$session"
+  unset AWS_PROFILE
+  terraform "$@"
+)
 ```
-
-Allow 15 minutes for first-time S3 versioning propagation. Migrate the
-bootstrap state too. On a fresh checkout with an existing bucket, set
-bucket to its recorded name and use init without -migrate-state below.
-Check that state list returns the three bucket resources before proceeding.
 
 ```bash
-cp infra/bootstrap/backend.tf.example infra/bootstrap/backend.tf
-terraform -chdir=infra/bootstrap init -migrate-state \
-  -backend-config="bucket=$bucket" -backend-config="region=$AWS_REGION"
-terraform -chdir=infra/bootstrap state list
+export AWS_PROFILE=trading-lab-admin
+aws login --profile trading-lab-admin
+aws sts get-caller-identity
+terraform_session -chdir=infra/bootstrap init
+terraform_session -chdir=infra/bootstrap plan -out=bucket.tfplan
+terraform_session -chdir=infra/bootstrap show bucket.tfplan
+# Expect seven additions. Verify your IAM user, bucket controls and lock path.
+# Only after review, the operator runs
+terraform_session -chdir=infra/bootstrap apply bucket.tfplan
+bucket=$(terraform_session -chdir=infra/bootstrap output -raw bucket)
+role=$(terraform_session -chdir=infra/bootstrap output -raw planner_role_arn)
+echo "$bucket"
+aws configure set role_arn "$role" --profile trading-lab-readonly
+aws configure set source_profile trading-lab-admin --profile trading-lab-readonly
+aws configure set region "$AWS_REGION" --profile trading-lab-readonly
 ```
 
-Both roots use separate encrypted keys and native S3 locking. Grant operators
-ListBucket and GetObject/PutObject on the two state keys and their .tflock
-objects, plus DeleteObject on locks. Restrict bucket administration to
-bootstrap operators. Never disable locking to work around another writer.
+Keep infra/bootstrap/terraform.tfstate and its backup local. Back them up
+securely outside Git after every change. On another machine, restore this
+state before managing bootstrap again. Record the bucket name for planning.
+Allow 15 minutes for first-time S3 versioning propagation.
 
-## Create the secret once
+Only infra/ uses S3. Its default workspace stores demo/terraform.tfstate.
+TerraformReadOnly has AWS ReadOnlyAccess and can put and delete only
+demo/terraform.tfstate.tflock in this bucket. Keep locking enabled.
+The role cannot write state. Reserve admin operations for the operator.
+
+Planning never fetches POSTGRES_PASSWORD and needs no extra KMS grant.
+[AWS ReadOnlyAccess](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html)
+includes ssm:Get* and the [default Parameter Store key](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-setting-up.html)
+can allow account principals to decrypt values. Treat the planning role
+as sensitive. The instance retrieves the value at boot.
+
+## Create the secret once (operator only)
 
 Generate a URL-safe password without putting its value in command arguments,
 Git, Terraform or user data. Disable shell tracing. Omit KeyId to use
@@ -80,6 +113,7 @@ does not rotate an initialized PostgreSQL role.
 
 ```bash
 set +x
+export AWS_PROFILE=trading-lab-admin
 set -o pipefail
 openssl rand -hex 32 | tr -d '\n' | aws ssm put-parameter \
   --name /trading-lab/demo/POSTGRES_PASSWORD --type SecureString \
@@ -94,19 +128,35 @@ boot code. Changing it requests replacement, blocked by prevent_destroy.
 New AMIs are selected on creation only. Back up and plan a separate
 migration before explicitly removing that guard for replacement.
 
+After bootstrap, use only trading-lab-readonly for live plans of infra/.
+Set bucket to the recorded name, define the helper above and verify the
+caller is assumed-role/TerraformReadOnly before continuing. Stop if the
+profile fails. The operator can renew the source login.
+
 ```bash
+export AWS_PROFILE=trading-lab-readonly
+aws sts get-caller-identity --profile trading-lab-readonly
 git fetch origin main
 export TF_VAR_revision=$(git rev-parse origin/main)
 terraform fmt -check -recursive infra
-terraform -chdir=infra init -backend-config="bucket=$bucket" -backend-config="region=$AWS_REGION"
+terraform_session -chdir=infra init -backend-config="bucket=${bucket:?}" -backend-config="region=$AWS_REGION"
 terraform -chdir=infra validate
-terraform -chdir=infra plan -out=demo.tfplan
+terraform_session -chdir=infra plan -out=demo.tfplan
 terraform -chdir=infra show demo.tfplan
 # First launch only, expect 12 adds and no changes or destroys.
 # Review account, AMI, alias/aws/ebs, ingress and role before applying.
-terraform -chdir=infra apply demo.tfplan
-id=$(terraform -chdir=infra output -raw instance_id)
-ip=$(terraform -chdir=infra output -raw public_ip)
+```
+
+The operator alone reviews the saved plan and applies it in the same
+checkout with the admin profile. The backend and provider inherit session
+credentials at runtime. Use this profile for the operator cutover below.
+
+```bash
+export AWS_PROFILE=trading-lab-admin
+aws sts get-caller-identity
+terraform_session -chdir=infra apply demo.tfplan
+id=$(terraform_session -chdir=infra output -raw instance_id)
+ip=$(terraform_session -chdir=infra output -raw public_ip)
 aws ssm start-session --target "$id"
 ```
 
