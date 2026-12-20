@@ -1,16 +1,60 @@
-"""Offline Phase 5A replay. All prices and P&L are in synthetic points."""
+"""Offline Phase 5A replay. All prices and P&L are in gross points."""
 
 import argparse
 from dataclasses import asdict, dataclass
+from datetime import date, datetime, timedelta
 import json
+from pathlib import Path
 from typing import Callable
 
 
 @dataclass(frozen=True)
 class Bar:
-    open: int
-    close: int
+    open: float
+    close: float
 
+
+@dataclass(frozen=True)
+class HistoricalBar(Bar):
+    ts_event: str
+    symbol: str
+
+
+class NoBars(ValueError):
+    """No records for the requested calendar date."""
+
+
+def historical_bars(symbol: str, day: date, folder=Path(__file__).parent / "data/futures_1m"):
+    """Read one calendar day in the local Databento files' stored clock."""
+    import pyarrow.parquet as pq
+
+    start = datetime.combine(day, datetime.min.time())
+    table = pq.read_table(
+        folder / f"{symbol}_c_0.parquet",
+        columns=["ts_event", "open", "close", "symbol"],
+        filters=[("ts_event", ">=", start), ("ts_event", "<", start + timedelta(days=1))],
+    )
+    if not len(table):
+        raise NoBars(f"No bars for {symbol} on {day}")
+    if not 2 <= len(table) <= 1440:
+        raise ValueError("Expected 2 to 1440 one-minute bars for this date")
+    bars = []
+    previous = None
+    for row in table.to_pylist():
+        stamp = row["ts_event"]
+        if previous is not None and stamp <= previous:
+            raise ValueError("Expected strictly increasing timestamps")
+        if row["symbol"] != f"{symbol}.c.0" or any(
+            type(row[key]) is not int for key in ("open", "close")
+        ):
+            raise ValueError("Expected matching continuous contract and integer nanoprices")
+        bars.append(HistoricalBar(row["open"] / 1e9, row["close"] / 1e9,
+                                  stamp.isoformat(), row["symbol"]))
+        previous = stamp
+    return tuple(bars)
+
+
+SYMBOLS = ("MES", "ES", "MNQ", "NQ", "MGC", "GC")
 
 DEMO = (
     Bar(100, 101), Bar(101, 103), Bar(105, 106), Bar(106, 104),
@@ -22,17 +66,17 @@ DEMO = (
 class Observation:
     history: tuple[Bar, ...]
     position: int
-    equity: int
+    equity: float
 
 
 @dataclass(frozen=True)
 class Step:
     observation: Observation
     action: str
-    next_open: int
+    next_open: float
     position: int
-    reward: int
-    equity: int
+    reward: float
+    equity: float
 
 
 def momentum(view: Observation) -> str:
@@ -84,11 +128,22 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--play", action="store_true", help="Choose each action manually")
     mode.add_argument("--jsonl", action="store_true", help="Print the baseline decision trace")
+    parser.add_argument("--symbol", choices=SYMBOLS)
+    parser.add_argument("--date", type=date.fromisoformat, help="Stored calendar date YYYY-MM-DD")
     args = parser.parse_args()
+    if bool(args.symbol) != bool(args.date):
+        parser.error("--symbol and --date must be supplied together")
+    bars, label = DEMO, "Synthetic"
+    if args.symbol:
+        try:
+            bars = historical_bars(args.symbol, args.date)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        label = f"{args.symbol} {args.date}"
     if not args.jsonl:
-        print("Synthetic replay | one unit | gross points | final position marked to close")
+        print(f"{label} replay | one unit | gross points | final position marked to close")
         print("Bar  Close  Action  Next open  Position  Reward  Total")
-    for step in replay(DEMO, interactive if args.play else momentum):
+    for step in replay(bars, interactive if args.play else momentum):
         if args.jsonl:
             print(json.dumps(asdict(step)))
         else:
