@@ -4,7 +4,7 @@
 
 Phase 4 evaluates strategies. Phase 5 asks a different question. Given only the information available at a decision point, how consistently does a person or policy follow a trading plan?
 
-5A and 5B.1–5B.2 work offline. The remaining milestones are proposals. Each row describes evidence needed to demonstrate the feature.
+5A and 5B.1–5B.2 work offline. 5B.3 adds opt-in Claude Pro and Codex probes. The remaining milestones are proposals. Each row describes evidence needed to demonstrate the feature.
 
 | Phase | Scope | Demonstration |
 | --- | --- | --- |
@@ -29,7 +29,8 @@ credentials, network access or local inference hardware are required for these t
 | --- | --- | --- |
 | 5B.1 · implemented | Provider interface | Two independent implementations accept the same immutable observation and prompt version. Replies identify the model and distinguish unknown usage from zero. |
 | 5B.2 · implemented | Offline mock | Replay scripted replies, malformed text, timeouts and rate limits. Reject unknown providers and models. Stop on script exhaustion. |
-| 5B.3 | Claude subscription adapter | Verify supported authentication, account limits and disabled overages before a single opt-in probe. Block the probe if zero additional spend cannot be established. |
+| 5B.3 · implemented | [Claude Pro probe](backend/claude_provider.py) | Check direct subscription login and require manual confirmation of disabled usage credits. Return one raw model reply without execution. |
+| 5B.3b · implemented | [Codex probe](backend/codex_provider.py) | Require ChatGPT login and request one schema-constrained reply on the same five MES bars. |
 | 5B.4 | Market context and setup detection | Compute features from completed bars only. Record why the detector requested or skipped a decision. Test against future-price changes. |
 | 5B.5 | Decision validation | Parse a common versioned schema for action, applicable stop and target, confidence and reason. Reject malformed or incompatible proposals before simulation. |
 | 5B.6 | Deterministic risk | Apply existing paper risk limits and sizing outside the model. Test rejected proposals and next-open fills. |
@@ -55,5 +56,39 @@ Cross-model comparisons on held-out sessions belong to 5D.
 Run the [contract tests](backend/test_agent_provider.py) and replay checks from the repository root.
 
 ```bash
-(cd backend && ./venv/bin/python -m unittest test_agent_provider test_agent_gym test_agent_history test_agent_practice)
+(cd backend && ./venv/bin/python -m unittest test_codex_provider test_claude_provider test_agent_provider test_agent_gym test_agent_history test_agent_practice)
 ```
+
+### Optional Claude Pro connectivity check
+
+The [offline adapter tests](backend/test_claude_provider.py) mock the CLI.
+For a live check, first verify usage credits are disabled in Claude Settings
+under Usage. This setting is operator-confirmed and cannot be inferred from
+the login check. Each invocation consumes subscription allowance.
+
+```bash
+backend/venv/bin/python backend/claude_provider.py --confirm-credits-off --model sonnet
+```
+
+The probe sends the first five MES bars from January 3, 2024, with a flat
+position and zero equity, to Claude Code in safe mode with tools disabled.
+The adapter drops inherited API credentials and checks for a first-party
+Claude Pro login. It makes one prompt invocation without application retries.
+The result is unvalidated text. The model name is the requested alias and
+cost remains unknown because token estimates do not verify billing.
+
+### Optional Codex connectivity check
+
+The [Codex tests](backend/test_codex_provider.py) run offline. Before a live
+probe, check available ChatGPT usage and paid credit settings. Login status
+does not verify billing. Each invocation starts a fresh, ephemeral Codex CLI
+session in a temporary directory with read-only sandboxing, user config
+ignored and inherited API keys excluded.
+
+```bash
+backend/venv/bin/python backend/codex_provider.py --allow-probe
+```
+
+The probe uses the CLI default model and returns a proposed action and reason.
+It does not execute the action. Model versions are unpinned, so this is a
+connectivity check only.
