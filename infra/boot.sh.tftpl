@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+# The EIP is associated after launch. Wait for routing and IAM propagation.
+retry() {
+  for attempt in {1..60}; do
+    if "$@"; then return 0; fi
+    sleep 5
+  done
+  return 1
+}
+retry curl -fsS --connect-timeout 5 https://download.docker.com/linux/ubuntu/gpg -o /root/docker.asc
+install -Dm644 /root/docker.asc /etc/apt/keyrings/docker.asc
+echo 'deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' > /etc/apt/sources.list.d/docker.list
+retry apt-get update -o APT::Update::Error-Mode=any
+retry apt-get install -y ca-certificates git docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+snap list amazon-ssm-agent >/dev/null 2>&1 || retry snap install amazon-ssm-agent --classic
+snap start --enable amazon-ssm-agent
+retry snap install aws-cli --classic
+
+if [[ ! -e /swapfile ]]; then
+  fallocate -l 2G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+swapon -a
+
+git clone https://github.com/cflores124568/trading-lab.git /opt/trading-lab
+cd /opt/trading-lab
+git checkout --detach ${revision}
+password=$(retry /snap/bin/aws ssm get-parameter --region '${region}' --name /trading-lab/demo/POSTGRES_PASSWORD --with-decryption --query Parameter.Value --output text)
+[[ "$password" =~ ^[0-9a-f]{64}$ ]]
+(umask 077; printf 'POSTGRES_PASSWORD=%s\nALLOWED_ORIGINS=http://${ip}\n' "$password" > .env)
+unset password
+docker compose config --quiet
+COMPOSE_PARALLEL_LIMIT=1 docker compose up -d --build --wait

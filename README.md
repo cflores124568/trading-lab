@@ -140,7 +140,7 @@ Data layer:
 - [`docs/PAPER_TRADING_GUIDE.md`](docs/PAPER_TRADING_GUIDE.md) is the operator guide for startup, candidate handoff, paper-session modes, persistence, shutdown, MCP, and troubleshooting
 - [`docs/CPP_KERNEL.md`](docs/CPP_KERNEL.md) explains when to build the pybind11 kernel, where the compiled module needs to land, and how the Python fallback works
 - [`docs/PROP_FIRM_RULES.md`](docs/PROP_FIRM_RULES.md) spells out what the evaluator actually checks today, including a couple rules that exist in presets but are not fully enforced yet
-- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) lays out the clean split between static frontend hosting and a containerized backend + database
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) covers the Terraform rebuild, database cutover and rollback for the AWS demo
 - [`docs/openapi.json`](docs/openapi.json) is the committed API spec (the deployed host doesn't serve `/docs`); regenerate it from `backend/` with `./venv/bin/python scripts/export_openapi.py`
 - [Paper runner handoff](PAPER_RUNNER_PHASE_3B.md) records the original reliability goals. See [engineering milestones](#engineering-milestones) for later phase records.
 - [MCP research tools](PHASE_3D.md) describes the read surface and audited paper notes
@@ -340,7 +340,7 @@ Implemented:
 Not built yet:
 
 - authentication and multi-user accounts
-- hosted production deployment
+- HTTPS, automated deployments and monitoring for the hosted HTTP demo
 
 ## Roadmap
 
@@ -348,7 +348,7 @@ Near-term roadmap:
 
 1. Add the Databento MBP-1 adapter when data access is available
 2. Run longer worker/database restart and duplicate-delivery soak tests
-3. Deploy a recruiter-friendly hosted demo, then add authentication
+3. Harden the hosted demo, then add authentication
 
 The next operational milestone is longer paper-worker and database soak testing; live brokerage execution remains outside the current roadmap.
 

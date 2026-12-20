@@ -34,3 +34,11 @@ docs/style.local.md
 docs/*.local.md
 
 .codex/
+
+# Terraform (commit provider locks)
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars*
+*.tfbackend
+crash*.log
