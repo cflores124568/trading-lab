@@ -1,0 +1,46 @@
+name: Replay demo
+on:
+  pull_request:
+    paths: ['frontend/**', '.github/workflows/replay-demo.yml']
+  push:
+    branches: [main]
+    paths: ['frontend/**', '.github/workflows/replay-demo.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: node --test --experimental-strip-types tests/demo.test.ts tests/replaySimulator.test.ts
+      - run: npm run build:demo
+      - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: frontend/dist-demo
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PUBLISH_REPLAY_DEMO == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency: pages
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deploy
