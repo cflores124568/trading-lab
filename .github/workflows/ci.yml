@@ -6,6 +6,21 @@ permissions:
   contents: read
 
 jobs:
+  deploy-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+      - name: Validate demo configuration without cloud access
+        run: |
+          terraform -chdir=infra fmt -check
+          terraform -chdir=infra init -backend=false -lockfile=readonly
+          terraform -chdir=infra validate
+      - name: Check private deployment boundaries
+        run: bash scripts/check-deploy-policy.sh
+
   backend:
     runs-on: ubuntu-latest
     defaults:

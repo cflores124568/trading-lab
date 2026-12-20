@@ -1,13 +1,44 @@
 # Rebuild the AWS demo
 
 The [Terraform stack](../infra/) creates a separate IPv4 VPC, public subnet,
-internet route, Elastic IP and Ubuntu 24.04 ARM64 instance. Only Nginx
-accepts inbound traffic on TCP 80. It serves SolidJS and proxies /api to
-FastAPI. TimescaleDB, the API and both workers stay on the Compose network.
-HTTP is public and unauthenticated. Use demo data only.
+internet route, Elastic IP and Ubuntu 24.04 ARM64 instance. The security group has no inbound
+rules. Root Compose binds Nginx to host loopback only. It serves SolidJS
+and proxies /api to FastAPI. The API remains unauthenticated and allows
+writes. Treat everyone with tunnel or host access as a trusted operator.
+Never publish this workspace as a public demo. Use demo data only.
+
+## Operator access
+
+After launch, run this on your workstation with the operator profile,
+region and instance ID selected. IAM must allow the forwarding document.
+See [AWS port forwarding](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html).
+
+```bash
+aws ssm start-session --target "${id:?}" \
+  --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["80"],"localPortNumber":["18080"]}'
+```
+
+Keep the session open. Visit http://127.0.0.1:18080 in a trusted browser.
+Close the tunnel when finished. Local Compose users can still open
+http://127.0.0.1 directly.
+
+### Existing hosts
+
+Merging does not update running hosts. Verify SSM access first. Keep the
+original Terraform revision pinned and review the plan for removal of
+HTTP ingress only. Stop if replacement or unrelated changes appear.
+After approval and application, verify all attached security groups.
+Update the root Compose web binding on the host in a reviewed maintenance
+window and run `docker compose up -d --no-deps web` from the project directory.
+Check `docker compose port web 80` returns `127.0.0.1:80`. Check the legacy
+host separately. Verify operator access and remove public HTTP access
+on that host before migration. Remove old external links. Treat previously
+published addresses as known even after removal from the guide. Neither the Terraform change nor the root Compose policy
+covers independent deployments such as backend/docker-compose.yml.
 
 The new demo, state bucket and password parameter use Northern California
-(us-west-1). The original trading-lab host in Virginia (us-east-1) at 18.208.247.42 stays outside both states.
+(us-west-1). The original trading-lab host in Virginia (us-east-1) stays outside both states.
 Do not import it or reuse its security group. See [ADR 004](adr/004-rebuild-demo.md)
 and [ADR 005](adr/005-session-manager.md).
 
@@ -218,7 +249,7 @@ and will be lost on termination.
 ```bash
 umask 077
 dump=$(mktemp "$HOME/trading-lab.XXXXXXXX")
-ssh -T ubuntu@18.208.247.42 'cd ~/trading-lab && docker compose exec -T db pg_dump -U trading -d trading_lab -Fc' > "$dump" &&
+ssh -T "ubuntu@${LEGACY_HOST:?Set LEGACY_HOST from verified private inventory}" 'cd ~/trading-lab && docker compose exec -T db pg_dump -U trading -d trading_lab -Fc' > "$dump" &&
   pg_restore --list "$dump" >/dev/null && shasum -a 256 "$dump"
 ```
 
@@ -271,21 +302,21 @@ docker compose up -d --wait
 docker compose ps
 ```
 
-7. From outside AWS run `curl -fsS "http://$ip/healthz"` and expect ok.
+7. Through the tunnel run `curl -fsS http://127.0.0.1:18080/healthz` and expect ok.
    This checks Nginx only. Browse symbols and historical charts, open a
    restored backtest, run and save a new backtest and reopen it after reload.
    Launch a standalone replay, advance bars, save, leave and resume at the
    saved position. Verify a migrated replay too.
-8. Update shared links to the Elastic IP only after checks pass. If they
-   fail, keep or revert links to the old IP. Preserve new writes separately
-   and reconcile them before another switch. Retain the old instance until
-   satisfied. Save a fresh verified dump of restored_demo off-host.
+8. Remove public demo links. Verify the workspace through the tunnel.
+   If checks fail, retain both instances for investigation and keep public
+   ingress closed. Preserve and reconcile new writes before switching.
+   Save a fresh verified dump of restored_demo off-host.
 9. **Operator only.** In EC2 us-east-1 confirm the old Name trading-lab,
-   ID i-05c073069cd89efa8, zone us-east-1c and IP 18.208.247.42. Compare
+   instance ID, zone and address against private inventory. Compare
    against Terraform outputs. Review attached disks and deletion settings,
    confirm backups, select only that old ID, choose Instance state → Terminate
    and confirm. Check for retained volumes or idle addresses and verify the
-   new URL again. Terraform never performs this retirement.
+   tunnel again. Terraform never performs this retirement.
 
 ## Capacity and later work
 
@@ -297,6 +328,6 @@ fallback. Keep one Uvicorn worker.
 
 Later, scope Bedrock access through the instance role without API keys.
 IMDSv2 currently limits responses to one hop. Design container isolation
-before enabling worker access to role credentials. Keep paid-model views
-read-only on the public demo and restrict new runs to operators. Caddy
+before enabling worker access to role credentials. Keep any future public preview
+isolated from operator data and actions. Caddy
 with 443, GitHub OIDC deployments over SSM and monitoring are separate changes.

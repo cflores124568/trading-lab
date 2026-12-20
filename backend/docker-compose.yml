@@ -14,7 +14,7 @@ services:
       # Run schema on first start
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-trading} -d ${POSTGRES_DB:-trading_lab}"]
       interval: 5s
@@ -40,7 +40,7 @@ services:
       # Also useful for dev: changes to .py files reload without rebuild
       - ./data:/app/data:ro
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
       interval: 10s
