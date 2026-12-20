@@ -1,5 +1,9 @@
 # Agent Working Notes
 
+Use Conventional Commit subjects in the form `type(scope): imperative summary`.
+For features, use `feat(scope)` and start the summary with a lowercase
+imperative verb, as in `feat(agent): implement MNQ session replay`.
+
 Trading Lab is split across a SolidJS frontend, a FastAPI/Python backend, and a
 small C++ backtest kernel. Keep those boundaries in mind and only reach across
 them when the change really needs it.

@@ -43,3 +43,6 @@ docs/*.local.md
 *.tfbackend
 crash*.log
 /backend/practice_runs/
+
+# Local trading preferences
+/PERSONAL_TRADING_PROFILE.md
