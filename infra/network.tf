@@ -30,12 +30,8 @@ resource "aws_security_group" "demo" {
   name   = "trading-lab-demo-http"
   vpc_id = aws_vpc.demo.id
 
-  ingress {
-    protocol    = "tcp"
-    from_port   = 80
-    to_port     = 80
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  # Explicitly revoke existing inline rules. Operators connect through SSM.
+  ingress = []
 
   egress {
     protocol    = "-1"
