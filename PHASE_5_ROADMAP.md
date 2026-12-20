@@ -31,7 +31,7 @@ credentials, network access or local inference hardware are required for these t
 | 5B.2 · implemented | Offline mock | Replay scripted replies, malformed text, timeouts and rate limits. Reject unknown providers and models. Stop on script exhaustion. |
 | 5B.3 · implemented | [Claude Pro probe](backend/claude_provider.py) | Check direct subscription login and require manual confirmation of disabled usage credits. Return one raw model reply without execution. |
 | 5B.3b · implemented | [Codex probe](backend/codex_provider.py) | Require ChatGPT login and request one schema-constrained reply on the same five MES bars. |
-| 5B.4 | Market context and setup detection | Compute features from completed bars only. Record why the detector requested or skipped a decision. Test against future-price changes. |
+| 5B.4 | Market context and setup detection · [MNQ structure implemented through 5B.4d](#mnq-market-structure) | Compute features from completed bars only. Record why the detector requested or skipped a decision. Test against future-price changes. |
 | 5B.5 | Decision validation | Parse a common versioned schema for action, applicable stop and target, confidence and reason. Reject malformed or incompatible proposals before simulation. |
 | 5B.6 | Deterministic risk | Apply existing paper risk limits and sizing outside the model. Test rejected proposals and next-open fills. |
 | 5B.7 | Usage and budgets | Require request caps and a zero-dollar default before automated runs. Stop on uncertain billing or exhausted allowances. Never fall back to paid access. |
@@ -56,7 +56,7 @@ Cross-model comparisons on held-out sessions belong to 5D.
 Run the [contract tests](backend/test_agent_provider.py) and replay checks from the repository root.
 
 ```bash
-(cd backend && ./venv/bin/python -m unittest test_codex_provider test_claude_provider test_agent_provider test_agent_gym test_agent_history test_agent_practice)
+(cd backend && ./venv/bin/python -m unittest test_agent_sessions test_codex_provider test_claude_provider test_agent_provider test_agent_gym test_agent_history test_agent_practice)
 ```
 
 ### Optional Claude Pro connectivity check
@@ -92,3 +92,85 @@ backend/venv/bin/python backend/codex_provider.py --allow-probe
 The probe uses the CLI default model and returns a proposed action and reason.
 It does not execute the action. Model versions are unpinned, so this is a
 connectivity check only.
+
+### MNQ cash session replay
+
+5B.4b adds a standalone [session loader](backend/agent_sessions.py) and
+[fixture tests](backend/test_agent_sessions.py). Install backend requirements
+and use the local MNQ archive for the following offline check.
+
+```bash
+backend/venv/bin/python backend/agent_sessions.py --date 2024-01-03
+```
+
+The analysis window follows the NYSE cash calendar, including holidays and
+early closes. MNQ can trade outside this window. The archive stores minute
+starts in New York wall time. Each event is available at its timezone-aware
+end. A normal day yields 390 minutes, 78 five-minute bars and 26 fifteen-minute
+bars. The first five-minute bar is available at 09:35 Eastern. Aggregation
+starts fresh each day. The existing Phase 5A calendar-day CLI is unchanged.
+
+Closed dates yield no events. On scheduled days a missing or out-of-order
+minute raises `SessionGap` at the first discontinuity. Stop that session and
+report it as incomplete. Never fill a gap using the following session.
+
+The local 2024 archive yielded 245 complete full days and three complete
+short days. March 15, June 21, September 20 and December 20 each jumped from
+Friday 09:29 to Sunday 18:00. The stored continuous symbol lacks individual
+contract IDs, so the precise rollover cause cannot be verified here.
+
+### MNQ technical indicators
+
+5B.4c adds [offline indicators](backend/agent_indicators.py). Run
+`backend/venv/bin/python backend/agent_indicators.py --date 2024-01-03`
+to print the closing snapshot. Iterate over `mnq_indicators(day)` for one
+snapshot per completed minute. Five- and fifteen-minute values retain their
+own bar timestamps until the next close and are absent before the first close.
+
+Each timeframe resets at the cash open and computes SMA and EMA (9 and 21),
+ATR and RSI (14), and volume-weighted typical price using that timeframe's
+bars. Unavailable values are null. VWAP needs positive cumulative volume.
+ATR starts on bar 15. The existing RSI kernel publishes its first smoothed
+value on bar 16, omitting the seed. A 210-minute day has only 14 fifteen-minute
+bars, so RSI, ATR and both 21-bar averages stay unavailable on that timeframe.
+Session gaps propagate to the caller. No setup detection or model calls run.
+
+### MNQ market structure
+
+5B.4d adds [market structure](backend/agent_structure.py) and
+[replay tests](backend/test_agent_structure.py). Print the closing snapshot with
+`backend/venv/bin/python backend/agent_structure.py --date 2024-01-03`.
+Iterate over `mnq_structure(day)` for a snapshot at each cash minute close.
+Each frame carries its source indicators and candle, label, reason and window
+bounds. Five- and fifteen-minute frames are absent until their first close,
+then held unchanged between closes. Session gaps still stop replay.
+
+Each timeframe compares the high and low of its latest five completed bars
+with those of the preceding five. Both windows advance one bar per close.
+These are rolling extremes, not pivots confirmed by future bars.
+
+| Label | Rule |
+|---|---|
+| warming_up | Fewer than ten bars, or EMA9 or session VWAP unavailable |
+| uptrend | Both extremes rose and the close exceeds both EMA9 and VWAP |
+| downtrend | Both extremes fell and the close is below both EMA9 and VWAP |
+| range | The recent window fits inside the previous bounds, including equality |
+| mixed | All other cases, including unconfirmed direction and expanding ranges |
+
+The earliest labels after warm-up are at 09:40, 10:20 and 12:00 Eastern
+for 1m, 5m and 15m respectively. Each session starts fresh. These rules are
+initial descriptive heuristics. Setup detection and predictive evaluation
+remain separate milestones.
+
+### Proposed MNQ research sequence
+
+See [Trading methodology](TRADING_METHODOLOGY.md) for research questions
+and validation criteria. Cash replay remains the baseline.
+
+| Slice | Planned work |
+|---|---|
+| 5B.4d.1 | Extended-hours calendar, trading dates, breaks and holiday tests |
+| 5B.4d.2–5 | 30m and daily bars, cross-session history, developing candles and indicator anchors |
+| 5B.4d.6–9 | Historical wick reactions, significant opens, candle bodies and indicator interactions |
+| 5B.4d.10–13 | Consolidation, session extremes, remaining time, events and evidence for entry locations |
+| 5B.4e–g | Setup detection, observation construction and historical evaluation |
