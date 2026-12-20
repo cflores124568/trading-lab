@@ -32,11 +32,13 @@ After approval and application, verify all attached security groups.
 Update the root Compose web binding on the host in a reviewed maintenance
 window and run `docker compose up -d --no-deps web` from the project directory.
 Check `docker compose port web 80` returns `127.0.0.1:80`. Check the legacy
-host separately. Neither the Terraform change nor the root Compose policy
+host separately. Verify operator access and remove public HTTP access
+on that host before migration. Remove old external links. Treat previously
+published addresses as known even after removal from the guide. Neither the Terraform change nor the root Compose policy
 covers independent deployments such as backend/docker-compose.yml.
 
 The new demo, state bucket and password parameter use Northern California
-(us-west-1). The original trading-lab host in Virginia (us-east-1) at 18.208.247.42 stays outside both states.
+(us-west-1). The original trading-lab host in Virginia (us-east-1) stays outside both states.
 Do not import it or reuse its security group. See [ADR 004](adr/004-rebuild-demo.md)
 and [ADR 005](adr/005-session-manager.md).
 
@@ -247,7 +249,7 @@ and will be lost on termination.
 ```bash
 umask 077
 dump=$(mktemp "$HOME/trading-lab.XXXXXXXX")
-ssh -T ubuntu@18.208.247.42 'cd ~/trading-lab && docker compose exec -T db pg_dump -U trading -d trading_lab -Fc' > "$dump" &&
+ssh -T "ubuntu@${LEGACY_HOST:?Set LEGACY_HOST from verified private inventory}" 'cd ~/trading-lab && docker compose exec -T db pg_dump -U trading -d trading_lab -Fc' > "$dump" &&
   pg_restore --list "$dump" >/dev/null && shasum -a 256 "$dump"
 ```
 
@@ -310,7 +312,7 @@ docker compose ps
    ingress closed. Preserve and reconcile new writes before switching.
    Save a fresh verified dump of restored_demo off-host.
 9. **Operator only.** In EC2 us-east-1 confirm the old Name trading-lab,
-   ID i-05c073069cd89efa8, zone us-east-1c and IP 18.208.247.42. Compare
+   instance ID, zone and address against private inventory. Compare
    against Terraform outputs. Review attached disks and deletion settings,
    confirm backups, select only that old ID, choose Instance state → Terminate
    and confirm. Check for retained volumes or idle addresses and verify the
