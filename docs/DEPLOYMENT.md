@@ -32,7 +32,7 @@ objects accumulate. [Session Manager and standard parameters](https://aws.amazon
 at standard throughput, IAM, basic metrics and this VPC routing add no
 fixed charge. No scheduled snapshots. Keep independent database backups.
 
-Use Terraform 1.13.5, a current AWS CLI v2 with [aws login](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html),
+Use Terraform 1.17.3, a current AWS CLI v2 with [aws login](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html),
 the Session Manager plugin, Git and OpenSSL. Run from the repo root in Bash.
 Keep credentials, state, plans and dumps private. Before bootstrap, anyone
 can check both configurations without AWS credentials or backend access.
