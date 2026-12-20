@@ -76,3 +76,30 @@ Validate replay with `npm run test:replay` and `npm run build` here. From
 `./venv/bin/python -m unittest test_replay_sessions test_replay_sessions_api test_openapi_spec`.
 API tests use isolated storage doubles; AWS persistence must be checked after
 deployment.
+
+## Standalone replay demo
+
+Use Node 22.18+ from this directory. No backend, credentials or historical
+data are needed.
+
+```sh
+npm ci
+npm run build:demo
+npm run preview:demo
+```
+
+The demo starts paused after 90 of 390 fictional one-minute bars. Choose stop
+and target distances from the displayed close, enter long or short and step
+or play. Each entry uses one simulated contract. The practice evaluation
+reports rule outcomes. It does not enforce an account lockout. Reset or
+refresh to discard the session. All timestamps are UTC.
+
+The separate Vite entry uses the workspace chart and replay simulator.
+Only `dist-demo/` is intended for public hosting. It excludes the normal
+public directory and disables environment file loading and network connections
+from the page. The full application still builds to `dist/`.
+
+For GitHub Pages, select GitHub Actions as the Pages source and run
+**Replay demo** on main. Set the repository variable `PUBLISH_REPLAY_DEMO`
+to `true` to publish subsequent frontend changes on main automatically.
+Pull requests build and test without deploying.
