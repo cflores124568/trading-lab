@@ -42,3 +42,4 @@ docs/*.local.md
 *.tfvars*
 *.tfbackend
 crash*.log
+/backend/practice_runs/
