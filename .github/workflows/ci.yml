@@ -6,6 +6,21 @@ permissions:
   contents: read
 
 jobs:
+  deploy-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+      - name: Validate demo configuration without cloud access
+        run: |
+          terraform -chdir=infra fmt -check
+          terraform -chdir=infra init -backend=false -lockfile=readonly
+          terraform -chdir=infra validate
+      - name: Check private deployment boundaries
+        run: bash scripts/check-deploy-policy.sh
+
   backend:
     runs-on: ubuntu-latest
     defaults:
@@ -24,19 +39,6 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@v4
-      - name: Verify only the loopback web port is published
-        working-directory: .
-        env:
-          POSTGRES_PASSWORD: ci_only
-        run: |
-          docker compose --env-file /dev/null -f compose.yaml config --format json |
-            jq -e '
-              .services as $services |
-              all($services[]; .network_mode != "host") and
-              ([$services | to_entries[] | .key as $name | .value.ports[]? |
-                [$name, .host_ip, .published, .target, .protocol]] ==
-                [["web", "127.0.0.1", "80", 80, "tcp"]])
-            '
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
