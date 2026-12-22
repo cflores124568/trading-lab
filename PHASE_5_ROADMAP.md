@@ -201,8 +201,9 @@ blocked trades, safe stops and changes to future prices.
 ### Many days with Claude
 
 The [multi-day runner](backend/agent_days.py) sends the same views to Claude
-through a Claude Pro login, then scores a trend rule and buy-and-hold on the
-same days with the same costs. The two rules use no stops. Turn off paid extra usage first.
+through a Claude Pro login, then scores a trend rule, buy-and-hold and
+sell-and-hold on the same days with the same costs. The rules use no stops.
+Results are also split into days that closed above or below their open. Turn off paid extra usage first.
 
 ```bash
 caffeinate -i backend/venv/bin/python backend/agent_days.py --days 5 --confirm-credits-off
