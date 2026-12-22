@@ -59,6 +59,11 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(self.go(3, ProviderTimeout("a"), ProviderTimeout("b"), HOLD), [])
         self.assertEqual(self.go(3, ProviderTimeout("a"), HOLD, HOLD), ["2025-06-02", "2025-06-03"])
 
+    @patch("agent_days.day_move", side_effect=lambda day, path: {2: 5, 3: 0, 4: -5}[day.day])
+    def test_picks_up_or_down_days_in_order(self, move, run):
+        self.assertEqual([d.day for d in agent_days.only(DAYS, "down")], [4, 3])
+        self.assertEqual([d.day for d in agent_days.only(DAYS, "up")], [2])
+
     def test_settings_cannot_change_midway(self, run):
         agent_days.open_run(self.folder, {"model": "a"})
         agent_days.open_run(self.folder, {"model": "a"})

@@ -97,6 +97,11 @@ def day_move(day, path=ARCHIVE):
     return bars[-1].close - bars[0].open
 
 
+def only(days, kind, path=ARCHIVE):
+    """Keep up or down days, in the same order, to even out a lopsided sample."""
+    return [day for day in days if (day_move(day, path) > 0) == (kind == "up")]
+
+
 def open_run(folder: Path, settings):
     """Refuse to mix results from different prompts, models, costs or rules."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -178,6 +183,8 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--days", type=int, help=f"New days to trade now, up to {QUESTIONS} questions each")
     mode.add_argument("--report", action="store_true", help="Compare finished days without asking Claude")
+    parser.add_argument("--only", choices=("up", "down"),
+                        help="Trade only days that closed above or below their open. The model is not told.")
     parser.add_argument("--confirm-credits-off", action="store_true",
                         help="Confirm paid extra usage is off in Claude settings")
     parser.add_argument("--name", help="Results folder under practice_runs, named after the model by default")
@@ -213,7 +220,8 @@ def main():
                        "commission": saved["commission"]}
         else:
             open_run(folder, settings)
-            run_days(folder, practice_days(args.start, args.end, args.seed), args.days,
+            days = practice_days(args.start, args.end, args.seed)
+            run_days(folder, only(days, args.only) if args.only else days, args.days,
                      lambda: ClaudePro(args.model, credits_disabled=True, max_requests=QUESTIONS,
                                        prompt=prompt, prompt_version=version),
                      {**options, "context": args.context})
