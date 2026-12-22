@@ -58,3 +58,26 @@ class ClaudeTests(unittest.TestCase):
             with self.assertRaises(error):
                 ClaudePro(credits_disabled=True).request(REQUEST)
             self.assertEqual(run.call_count, 2)
+
+    def test_day_mode_checks_login_once_and_enforces_cap(self, run):
+        run.side_effect = [response(**AUTH)] + [
+            response(subtype="success", result=text, usage={"input_tokens": 3, "cache_read_input_tokens": 4})
+            for text in ("raw", '```json\n{"a": 1}\n```')]
+        provider = ClaudePro("claude-sonnet-5-6", credits_disabled=True, max_requests=2,
+                             prompt="Trade the day", prompt_version="day-v1")
+        with self.assertRaises(ProviderError):
+            provider.request(REQUEST)  # Wrong prompt version. Nothing is sent.
+        run.assert_not_called()
+        request = DecisionRequest(REQUEST.observation, "day-v1")
+        self.assertEqual(provider.request(request).content, "raw")
+        reply = provider.request(request)
+        self.assertEqual((reply.content, reply.input_tokens), ('{"a": 1}', 7))
+        with self.assertRaises(ProviderError):
+            provider.request(request)
+        self.assertEqual(run.call_count, 3)
+        self.assertIn("Trade the day", run.call_args.args[0])
+
+    def test_subscription_limit_message(self, run):
+        run.side_effect = [response(**AUTH), response(is_error=True, result="You've hit your session limit")]
+        with self.assertRaises(RateLimited):
+            ClaudePro(credits_disabled=True).request(REQUEST)
