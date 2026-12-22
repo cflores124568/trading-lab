@@ -34,7 +34,7 @@ Watch the gap between the decision price and the next open. [Walk through the fi
 | Foundations | [Backtest kernel and Python fallback](docs/CPP_KERNEL.md), [prop-firm evaluation](docs/PROP_FIRM_RULES.md), [replay and persistence](#system-design) |
 | Phase 3 · Paper trading | [Operator workflow](docs/PAPER_TRADING_GUIDE.md), [3B runner checks](PAPER_RUNNER_3B_CHECKLIST.md), [3C risk and approvals](PHASE_3C.md), [3D MCP](PHASE_3D.md), [3E worker recovery](PHASE_3E.md), [3F event ordering](PHASE_3F.md) |
 | [Phase 4 · Alpha Lab](PHASE_4_ROADMAP.md) | [4A trial ledger](PHASE_4A.md), [4B holdout evaluation](PHASE_4B.md), [4C search worker](PHASE_4C.md), [4D operator UI](PHASE_4D.md), [4E hypothesis validation](PHASE_4E.md), [4F paper qualification](PHASE_4F.md) |
-| [Phase 5 · Agent practice](PHASE_5_ROADMAP.md) | [Replay historical sessions](PHASE_5A.md#automated-multi-day-practice) and inspect daily results. [Provider tests](backend/test_agent_provider.py) simulate timeouts and rate limits offline. Live model integration is planned. |
+| [Phase 5 · Agent practice](PHASE_5_ROADMAP.md) | [Replay historical sessions](PHASE_5A.md#automated-multi-day-practice) and inspect daily results. [Provider tests](backend/test_agent_provider.py) simulate timeouts and rate limits offline. [Claude can trade full past sessions](PHASE_5_ROADMAP.md#many-days-with-claude) against simple rules on the same days. |
 
 ## What It Does
 
