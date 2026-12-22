@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from time import monotonic
 
+from agent_context import Background, BiggerPicture, ViewBar
 from agent_decision import ACTIONS, InvalidDecision, parse_decision
 from agent_events import Event, events_at
 from agent_provider import DecisionProvider, DecisionRequest, ProviderError, RateLimited
@@ -26,6 +27,7 @@ from services.paper_risk_service import assess_pretrade_risk
 from services.prop_firm_eval import evaluate_prop_firm
 
 PROMPT_VERSION = "day-v2"
+CONTEXT_VERSION = "day-v3"  # The same view plus the bigger picture.
 DOLLARS_PER_POINT = 2.0
 SPREAD = default_execution_config_for_symbol("MNQ")
 SIGNALS = {"buy": 1, "sell": -1, "exit": 0}
@@ -41,16 +43,6 @@ class Frame:
     vwap: float | None
     rsi14: float | None
     atr14: float | None
-
-
-@dataclass(frozen=True)
-class ViewBar:
-    end: str
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: int
 
 
 @dataclass(frozen=True)
@@ -81,6 +73,11 @@ class DayView:
     one: Frame
     five: Frame
     fifteen: Frame | None
+
+
+@dataclass(frozen=True)
+class ContextView(DayView):
+    bigger_picture: BiggerPicture
 
 
 def _frame(value: Structure | None) -> Frame | None:
@@ -164,7 +161,7 @@ def _limit_hit(state):
     return None
 
 
-def _violations(action, reason, model, account, state, candle, quote, max_contracts):
+def _violations(action, reason, model, version, account, state, candle, quote, max_contracts):
     """Ask the paper runner's own pre-trade checks for a verdict."""
     now = candle.end.isoformat()
     position = dict(account.position or {})
@@ -175,7 +172,7 @@ def _violations(action, reason, model, account, state, candle, quote, max_contra
         current_position=position, guardrail_state=state)
     decision = PaperPolicyDecision(
         decision_id=f"agent-day-{now}", paper_session_id="agent-day",
-        policy_name=f"{model.provider}/{model.name}", policy_version=PROMPT_VERSION,
+        policy_name=f"{model.provider}/{model.name}", policy_version=version,
         policy_mode=PaperPolicyMode.AUTONOMOUS_PAPER, observed_at=now, signal=SIGNALS[action],
         actions=[action], action_label=action, rationale=reason, observation=observation,
         created_at=now)
@@ -189,7 +186,7 @@ def _violations(action, reason, model, account, state, candle, quote, max_contra
 
 
 def run_day(day: date, provider: DecisionProvider, record, *, rules, max_requests: int,
-            contracts=1, max_contracts=5, commission=5.0, every=5, path: Path = ARCHIVE):
+            contracts=1, max_contracts=5, commission=5.0, every=5, context=False, path: Path = ARCHIVE):
     """Trade one session, passing each decision and fill to record() as it happens."""
     if every not in (5, 15, 30) or min(contracts, max_contracts, max_requests) < 1 or commission < 0:
         raise ValueError("Expected decisions every 5, 15 or 30 minutes and positive limits")
@@ -199,6 +196,8 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
     opened, closes = window
     cap = min(max_contracts, rules.get("max_micro_contracts") or max_contracts)
     account = Account(rules, contracts, commission, opened)
+    version = CONTEXT_VERSION if context else PROMPT_VERSION
+    background = Background(day, opened, path) if context else None
     status, detail = "completed", None
     order = cause = stop = last = None
     bars, requests, outcomes = [], 0, dict.fromkeys(("filled", "hold", "blocked", "invalid"), 0)
@@ -224,6 +223,8 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
                     worst = min(level, candle.open) if long else max(level, candle.open)
                     execute("exit", _quote(worst, last), candle.end, "stop")
             last = candle
+            if background:
+                background.add(candle)
             if minute % 5 == 0:
                 b = snapshot.five.indicators.bar
                 bars.append(ViewBar(f"{b.end:%H:%M}", b.open, b.high, b.low, b.close, b.volume))
@@ -248,13 +249,15 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
                     account.signed, held.get("entry_price"), held.get("stop"),
                     account.open_pnl, account.realized, past, events_at(candle.end), tuple(bars),
                     _frame(snapshot.minute), _frame(snapshot.five), _frame(snapshot.fifteen))
+                if background:
+                    view = ContextView(**vars(view), bigger_picture=background.view())
                 row = {"type": "decision", "time": candle.end.isoformat(),
-                       "prompt_version": PROMPT_VERSION, "model": asdict(provider.model),
+                       "prompt_version": version, "model": asdict(provider.model),
                        "view": asdict(view)}
                 requests += 1
                 started = monotonic()
                 try:
-                    reply = provider.request(DecisionRequest(view, PROMPT_VERSION))
+                    reply = provider.request(DecisionRequest(view, version))
                     if reply.model != provider.model:
                         raise ProviderError("Reply came from a different model")
                 except ProviderError as exc:
@@ -281,7 +284,7 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
                             account.position["stop"] = decision.stop
                         record({**row, "outcome": "hold"})
                         continue
-                    broken = _violations(decision.action, decision.reason, provider.model, account,
+                    broken = _violations(decision.action, decision.reason, provider.model, version, account,
                                          state, candle, quote, cap)
                     broken += [problem] if problem and not broken else []
                     if broken:
@@ -310,7 +313,7 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
         drawdown = max(drawdown, peak - (value - account.size))
     return {
         "version": 1, "date": day.isoformat(), "symbol": "MNQ", "status": status,
-        "detail": detail, "model": asdict(provider.model), "prompt_version": PROMPT_VERSION,
+        "detail": detail, "model": asdict(provider.model), "prompt_version": version,
         "rules": rules["name"], "contracts": contracts, "commission_per_contract": commission,
         "requests": requests, "outcomes": outcomes, "trades": account.trades,
         "stopped_out": sum(t["exit_cause"] == "stop" for t in account.trades),

@@ -10,7 +10,7 @@ from pathlib import Path
 import random
 from tempfile import mkdtemp
 
-from agent_day import DOLLARS_PER_POINT, FAR_STOP, PRESETS, PROMPT_VERSION, run_day
+from agent_day import CONTEXT_VERSION, DOLLARS_PER_POINT, FAR_STOP, PRESETS, PROMPT_VERSION, run_day
 from agent_provider import Model, ProviderReply
 from agent_sessions import ARCHIVE, SessionGap, mnq_session
 from claude_provider import EFFORT, MODELS, ClaudePro
@@ -38,10 +38,13 @@ Rules
 - position is 0 when flat, positive when long and negative when short.
 - When flat, use buy to go long, sell to go short, or hold to wait.
 - When in a position, use hold to keep it or exit to close it. Exit before reversing.
-- Trading is optional. Hold when there is no clear reason to act.
+{context}- Trading is optional. Hold when there is no clear reason to act.
 
 Reply with only a JSON object and nothing else:
 {{"action": "buy, sell, hold or exit", "stop": price or null, "reason": "one or two sentences"}}"""
+
+CONTEXT_PROMPT = """- bigger_picture covers full trading days from 18:00 to 17:00, including overnight. In daily_bars, days_ago 0 is today so far and 1 is the previous day. thirty_minute_bars start at 18:00 last evening. Older days are missing after a quarterly contract change.
+"""
 
 
 class Rule:
@@ -162,6 +165,8 @@ def main():
                         help="Confirm paid extra usage is off in Claude settings")
     parser.add_argument("--name", help="Results folder under practice_runs, named after the model by default")
     parser.add_argument("--model", choices=[m for m in MODELS if "-" in m], default="claude-sonnet-5-6")
+    parser.add_argument("--context", action="store_true",
+                        help="Also show daily and 30-minute candles, overnight included")
     parser.add_argument("--contracts", type=int, default=1)
     parser.add_argument("--commission", type=float, default=5.0, help="Round trip dollars per contract")
     parser.add_argument("--preset", choices=sorted(PRESETS), default="mff_rapid_50k")
@@ -174,12 +179,14 @@ def main():
     rules = PRESETS[args.preset]
     options = {"rules": rules, "contracts": args.contracts, "commission": args.commission}
     prompt = PROMPT.format(loss_limit=rules["account_size"] * rules["max_drawdown"], point=DOLLARS_PER_POINT,
-                           contracts=args.contracts, commission=args.commission, every=EVERY)
-    settings = {"model": args.model, "effort": EFFORT, "prompt_version": PROMPT_VERSION, "prompt": prompt,
+                           contracts=args.contracts, commission=args.commission, every=EVERY,
+                           context=CONTEXT_PROMPT if args.context else "")
+    version = CONTEXT_VERSION if args.context else PROMPT_VERSION
+    settings = {"model": args.model, "effort": EFFORT, "prompt_version": version, "prompt": prompt,
                 "every": EVERY, "contracts": args.contracts, "commission": args.commission,
                 "preset": args.preset, "start": args.start.isoformat(), "end": args.end.isoformat(),
                 "seed": args.seed}
-    folder = Path(__file__).parent / "practice_runs" / (args.name or f"{args.model}-{PROMPT_VERSION}")
+    folder = Path(__file__).parent / "practice_runs" / (args.name or f"{args.model}-{version}")
     try:
         if args.report:
             if not finished(folder):
@@ -191,7 +198,8 @@ def main():
             open_run(folder, settings)
             run_days(folder, practice_days(args.start, args.end, args.seed), args.days,
                      lambda: ClaudePro(args.model, credits_disabled=True, max_requests=QUESTIONS,
-                                       prompt=prompt, prompt_version=PROMPT_VERSION), options)
+                                       prompt=prompt, prompt_version=version),
+                     {**options, "context": args.context})
         results = finished(folder)
         if results:
             table = compare(results, options)
