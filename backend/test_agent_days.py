@@ -65,10 +65,12 @@ class BatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different settings"):
             agent_days.open_run(self.folder, {"model": "b"})
 
-    def test_comparison_uses_the_same_days(self, run):
+    @patch("agent_days.day_move", side_effect=lambda day, path: -1 if day.day == 4 else 1)
+    def test_comparison_uses_the_same_days(self, move, run):
         results = {d.isoformat(): fake_day(d, ScriptedProvider([HOLD]), lambda r: None) for d in DAYS}
         table = agent_days.compare(results, OPTIONS)
-        self.assertEqual(set(table), {"claude", "trend", "buy_and_hold"})
+        self.assertEqual(set(table), {"claude", "trend", "buy_and_hold", "sell_and_hold"})
         for row in table.values():
             self.assertEqual((row["days"], row["net_pnl"], row["winning_days"]), (3, 30, 3))
+            self.assertEqual((row["up_days"], row["up_days_net"], row["down_days"], row["down_days_net"]), (2, 20, 1, 10))
         self.assertEqual({c.args[0] for c in run.call_args_list}, set(DAYS))

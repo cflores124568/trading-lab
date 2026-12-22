@@ -70,7 +70,11 @@ def buy_and_hold(view):
     return "hold" if view.position else "buy"
 
 
-BASELINES = {"trend": follow_trend, "buy_and_hold": buy_and_hold}
+def sell_and_hold(view):
+    return "hold" if view.position else "sell"
+
+
+BASELINES = {"trend": follow_trend, "buy_and_hold": buy_and_hold, "sell_and_hold": sell_and_hold}
 
 
 def practice_days(start, end, seed, path=ARCHIVE):
@@ -85,6 +89,12 @@ def practice_days(start, end, seed, path=ARCHIVE):
             continue
     random.Random(seed).shuffle(days)
     return days
+
+
+def day_move(day, path=ARCHIVE):
+    """Points from the cash open to the cash close. Known only afterwards, so never shown to a model."""
+    bars = [event.minute for event in mnq_session(day, path)]
+    return bars[-1].close - bars[0].open
 
 
 def open_run(folder: Path, settings):
@@ -132,6 +142,7 @@ def compare(results, options, path=ARCHIVE):
         groups[name] = [run_day(date.fromisoformat(day), Rule(name, choose), lambda row: None,
                                 max_requests=QUESTIONS, every=EVERY, path=path, **options)
                         for day in results]
+    moves = {day: day_move(date.fromisoformat(day), path) for day in results}
     table = {}
     for name, reports in groups.items():
         net = [r["net_pnl"] for r in reports]
@@ -139,6 +150,10 @@ def compare(results, options, path=ARCHIVE):
             "days": len(net), "net_pnl": round(sum(net), 2),
             "average_day": round(sum(net) / len(net), 2) if net else None,
             "best_day": max(net, default=None), "worst_day": min(net, default=None),
+            "up_days": sum(m > 0 for m in moves.values()),
+            "up_days_net": round(sum(r["net_pnl"] for r in reports if moves[r["date"]] > 0), 2),
+            "down_days": sum(m <= 0 for m in moves.values()),
+            "down_days_net": round(sum(r["net_pnl"] for r in reports if moves[r["date"]] <= 0), 2),
             "winning_days": sum(n > 0 for n in net),
             "trades": sum(len(r["trades"]) for r in reports),
             "fees": round(sum(r["fees"] for r in reports), 2),
@@ -150,10 +165,12 @@ def compare(results, options, path=ARCHIVE):
 
 
 def show(table, say=print):
-    say(f"\n{'':14}{'days':>5}{'net':>12}{'per day':>11}{'worst day':>12}{'winning':>9}{'trades':>8}")
+    first = next(iter(table.values()))
+    up, down = f"{first['up_days']} up days", f"{first['down_days']} down days"
+    say(f"\n{'':14}{'days':>5}{'net':>12}{'per day':>11}{up:>14}{down:>14}{'worst day':>12}{'winning':>9}{'trades':>8}")
     for name, r in table.items():
         say(f"{name:14}{r['days']:>5}{r['net_pnl']:>12,.2f}{r['average_day']:>11,.2f}"
-            f"{r['worst_day']:>12,.2f}{r['winning_days']:>9}{r['trades']:>8}")
+            f"{r['up_days_net']:>14,.2f}{r['down_days_net']:>14,.2f}{r['worst_day']:>12,.2f}{r['winning_days']:>9}{r['trades']:>8}")
 
 
 def main():
