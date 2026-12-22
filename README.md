@@ -4,6 +4,8 @@
 
 Trading Lab simulates futures trades. [AI agents using MCP](PHASE_3D.md) can inspect a session and add an audited note. They cannot place orders, approve trades or change risk limits.
 
+**[Try the replay demo in your browser](https://cflores124568.github.io/trading-lab/)**. It uses fictional prices and needs no account or setup.
+
 The [paper runner](PHASE_3C.md) checks autonomous proposals against deterministic risk rules. In approval mode, it pauses until a person accepts or rejects the proposal. Postgres records decisions, fills and approval receipts. A retry cannot execute the same approval twice.
 
 If a worker dies, [another worker can take over](PHASE_3E.md) after the first worker’s lease expires. [CI](.github/workflows/ci.yml) runs concurrent approval and worker recovery tests against real Postgres.
