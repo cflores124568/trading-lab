@@ -32,11 +32,11 @@ credentials, network access or local inference hardware are required for these t
 | 5B.3 · implemented | [Claude Pro probe](backend/claude_provider.py) | Check direct subscription login and require manual confirmation of disabled usage credits. Return one raw model reply without execution. |
 | 5B.3b · implemented | [Codex probe](backend/codex_provider.py) | Require ChatGPT login and request one schema-constrained reply on the same five MES bars. |
 | 5B.4 | Market context and setup detection · [MNQ structure implemented through 5B.4d](#mnq-market-structure) | Compute features from completed bars only. Record why the detector requested or skipped a decision. Test against future-price changes. |
-| 5B.5 | Decision validation | Parse a common versioned schema for action, applicable stop and target, confidence and reason. Reject malformed or incompatible proposals before simulation. |
-| 5B.6 | Deterministic risk | Apply existing paper risk limits and sizing outside the model. Test rejected proposals and next-open fills. |
-| 5B.7 | Usage and budgets | Require request caps and a zero-dollar default before automated runs. Stop on uncertain billing or exhausted allowances. Never fall back to paid access. |
+| 5B.5 · action, stop and reason implemented | [Decision validation](#full-day-run) | Parse a common schema and reject malformed or incompatible proposals before simulation. Target and confidence remain planned. |
+| 5B.6 · implemented | [Deterministic risk](#full-day-run) | Apply existing paper risk checks and fixed sizing outside the model. Test rejected proposals and next-open fills. |
+| 5B.7 · request cap implemented | Usage and budgets | Require request caps and a zero-dollar default before automated runs. Stop on uncertain billing or exhausted allowances. Never fall back to paid access. |
 | 5B.8 | Checkpoints and recovery | Persist replay position, pending decision and usage. Resume after confirmed reset without duplicating decisions or fills. Handle weekly limits and unknown reset times. |
-| 5B.9 | Decision logs and evaluation | Record input, model and prompt versions, validation and risk outcomes, latency, tokens and cost when available. Exclude secrets. |
+| 5B.9 · logs implemented | Decision logs and evaluation | Record input, model and prompt versions, validation and risk outcomes, latency, tokens and cost when available. Exclude secrets. |
 | 5B.10 | End-to-end verification | Run a blind simulated episode, reconcile fills and metrics, and demonstrate safe stops on provider failures. |
 
 ### Provider boundaries
@@ -161,6 +161,75 @@ The earliest labels after warm-up are at 09:40, 10:20 and 12:00 Eastern
 for 1m, 5m and 15m respectively. Each session starts fresh. These rules are
 initial descriptive heuristics. Setup detection and predictive evaluation
 remain separate milestones.
+
+### Full-day run
+
+The [day runner](backend/agent_day.py) connects the MNQ snapshots, a provider,
+the [decision format](backend/agent_decision.py) and the paper risk checks.
+Its command uses scripted replies and calls no model.
+
+```bash
+backend/venv/bin/python backend/agent_day.py --date 2024-01-03
+backend/venv/bin/python backend/agent_day.py --date 2024-01-03 --at 09:35=buy@16580 --at 10:10=exit
+```
+
+- The provider is asked every 5, 15 or 30 minutes and answers with an action
+  (buy, sell, hold or exit), a stop price and a reason. It sees the time of
+  day, completed bars, indicators, structure, its position and earlier trades.
+  The date is withheld.
+- Every entry needs a stop, which can later move closer but never away. Stops
+  are checked against each minute's high and low. They fill at the stop, or at
+  the open when price jumps past it, plus half the spread. Real fills in a fast
+  minute could be worse.
+- The [news schedule](backend/agent_events.py) lists Fed decisions, CPI and
+  jobs reports from June 2025 to May 5, 2026. It gives times, never results.
+  Outside that range it is null, so missing coverage never looks like a quiet day.
+- A reply that fails to parse places no order. The paper runner's pre-trade
+  checks block trades that conflict with the position or exceed the size cap.
+- Orders fill at the next minute's open, at the synthetic bid or ask. Fees
+  default to the app's $5 round trip, charged per contract.
+- Loss limits come from the chosen prop-firm preset and are checked at each
+  minute's close, so a breach inside a minute can go unseen. A breach, provider
+  failure or exhausted request cap flattens at the next open and ends the run.
+- Positions close with the session. After a data gap the last observed close
+  is used, since no later price can be trusted.
+
+Each run saves `log.jsonl` and `summary.json` in a new folder under
+`backend/practice_runs/`. [Tests](backend/test_agent_day.py) cover fills, costs,
+blocked trades, safe stops and changes to future prices.
+
+### Many days with Claude
+
+The [multi-day runner](backend/agent_days.py) sends the same views to Claude
+through a Claude Pro login, then scores a trend rule, buy-and-hold and
+sell-and-hold on the same days with the same costs. The rules use no stops.
+Results are also split into days that closed above or below their open. Turn off paid extra usage first.
+
+```bash
+caffeinate -i backend/venv/bin/python backend/agent_days.py --days 5 --confirm-credits-off
+backend/venv/bin/python backend/agent_days.py --report
+```
+
+- Claude is asked every 15 minutes, at most 25 times a day. It answers each
+  question without memory of the previous ones.
+- Days are full sessions from June to December 2025 in a fixed random order.
+  2026 is left out so it can test a prompt that is no longer changing.
+- A usage limit stops the run. Two other failed days in a row also stop it.
+  The same command continues later and restarts any unfinished day.
+- Model, prompt, costs and rules are saved with the results. Changing one
+  requires a new `--name`, so different setups are never mixed. Folders are
+  named after the model and prompt version by default.
+
+Add `--context` to also send the [bigger picture](backend/agent_context.py):
+the previous day's high, low and close, the overnight range, up to 15 daily
+candles and 30-minute candles since 18:00. It has its own prompt version and
+folder, so the same days can be compared with and without it. The stored price
+series jumps at each quarterly contract change, so older candles are dropped
+and the first days after a change have little daily history.
+
+Claude may have seen news about these sessions in training. Withholding the
+date reduces that risk without removing it. [Tests](backend/test_agent_days.py)
+run offline.
 
 ### Proposed MNQ research sequence
 

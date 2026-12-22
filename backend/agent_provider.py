@@ -3,7 +3,11 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from agent_gym import Observation
+
+class DecisionView(Protocol):
+    """A frozen dataclass of JSON values holding only what was known at the time."""
+    @property
+    def position(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -14,7 +18,7 @@ class Model:
 
 @dataclass(frozen=True)
 class DecisionRequest:
-    observation: Observation
+    observation: DecisionView
     prompt_version: str
 
 
