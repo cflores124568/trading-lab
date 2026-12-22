@@ -219,6 +219,13 @@ backend/venv/bin/python backend/agent_days.py --report
   requires a new `--name`, so different setups are never mixed. Folders are
   named after the model and prompt version by default.
 
+Add `--context` to also send the [bigger picture](backend/agent_context.py):
+the previous day's high, low and close, the overnight range, up to 15 daily
+candles and 30-minute candles since 18:00. It has its own prompt version and
+folder, so the same days can be compared with and without it. The stored price
+series jumps at each quarterly contract change, so older candles are dropped
+and the first days after a change have little daily history.
+
 Claude may have seen news about these sessions in training. Withholding the
 date reduces that risk without removing it. [Tests](backend/test_agent_days.py)
 run offline.
