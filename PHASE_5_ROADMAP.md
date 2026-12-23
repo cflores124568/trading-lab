@@ -214,6 +214,8 @@ backend/venv/bin/python backend/agent_days.py --report
   question without memory of the previous ones.
 - Days are full sessions from June to December 2025 in a fixed random order.
   2026 is left out so it can test a prompt that is no longer changing.
+- Add `--only down` or `--only up` to even out a lopsided sample. The model is
+  never told which kind of day it is trading.
 - A usage limit stops the run. Two other failed days in a row also stop it.
   The same command continues later and restarts any unfinished day.
 - Model, prompt, costs and rules are saved with the results. Changing one
