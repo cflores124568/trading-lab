@@ -20,7 +20,7 @@ the same candle the same way.
 
 - [Stored bar times](docs/SESSION_STRATEGIES.md#stored-bar-times) now agree
   between backtests and AI replay, in winter and summer.
-- Re-import older data and repeat the runs that used it.
+- Check older databases, repair any shifted data and repeat the runs that used it.
 - Build daily bars from the 18:00 New York trading day.
 - Handle overnight sessions, holidays and early closes.
 - Tell a scheduled market break apart from missing data.

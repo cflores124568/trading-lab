@@ -20,7 +20,7 @@ The [optional context](../backend/agent_context.py) adds overnight extremes,
 previous-session levels, daily history including today so far, and 30-minute
 bars. [Scheduled events](../backend/agent_events.py) cover a limited date range.
 Before comparing replay and backtest entries, check that the database holds
-[corrected bar times](SESSION_STRATEGIES.md#stored-bar-times).
+[verified bar times](SESSION_STRATEGIES.md#checking-an-older-database).
 
 ## Proposed experiments
 

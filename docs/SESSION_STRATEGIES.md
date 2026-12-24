@@ -28,30 +28,77 @@ catalog; the agentic hypothesis allowlist is unchanged.
 ## Stored bar times
 
 The [Databento archive](../backend/fetch_databento.py) keeps New York wall time
-without a timezone. Everything that reads it converts to UTC: the
-[parquet loader](../backend/services/data_loader.py), the
-[database import](../backend/db/migrate_parquet_to_pg.py) and the fetch resume
-point. [AI replay](../backend/agent_sessions.py) reads the same file as New York
-time. App database connections always use UTC.
+without a timezone. The parquet loader, the
+[database import](../backend/db/migrate_parquet_to_pg.py) and the fetch script
+share [one reader](../backend/bar_times.py) that converts it to UTC and refuses
+other formats. [AI replay](../backend/agent_sessions.py) reads the same file as
+New York time. App database connections always use UTC.
 [Tests](../backend/test_market_timestamps.py) check that one bar means the same
 moment on every path, in winter and summer.
 
-### Older databases need a re-import
+Date ranges are in UTC. Give a full time when the exact end matters: a bare end
+date includes that whole day for parquet and candle requests, but stops at
+midnight for database queries. Saved datasets rebuild from their saved dates, so
+changing this would change old datasets.
 
-Earlier versions of the import labeled New York times as UTC, so stored bars sit
-four or five hours early. Session strategies then look for the 09:30 open in the
-wrong place, and anything grouped by trading day can be wrong too.
+### Checking an older database
 
-The import now compares stored bars with the archive. If they use the old times,
-it stops without changing them. To repair the data:
+Earlier versions of the import wrote New York times without an offset. What they
+became depended on the database timezone at the time. In a database set to UTC,
+bars ended up four or five hours early. In one set to New York they were right.
+The current setting does not prove what it was then.
 
-1. Pause running paper sessions and back up the database.
-2. From `backend/`, run `./venv/bin/python db/migrate_parquet_to_pg.py --replace`.
-   This deletes and reloads the bars for each symbol in the archive.
-3. Rerun saved backtests, experiments and campaigns that used the old bars.
-   Their saved trade times will not line up with the corrected candles.
+The import compares every stored bar with the archive before adding to it:
 
-Runs loaded from parquet instead of the database were shifted the same way.
+| Result | Meaning | Import |
+| --- | --- | --- |
+| `empty` | No stored bars | Loads the archive |
+| `utc` | Every bar matches the archive at the right time | Adds newer bars |
+| `shifted` | Every bar matches four or five hours early | Stops |
+| `mixed` | Some match each way | Stops |
+| `unknown` | Bars differ, are missing, or are not in the archive | Stops |
+
+If one symbol is unsafe, nothing changes for any symbol. Verified symbols are
+recorded in `bar_time_checks`, so later imports skip the full comparison unless
+something else has changed the bars. To check without writing anything, run this
+from `backend/`:
+
+```bash
+./venv/bin/python db/migrate_parquet_to_pg.py --dry-run
+```
+
+`npm run bootstrap` stops for the same reasons. The database is still running
+when it does. If there are no parquet files, it checks nothing.
+
+An update fetch resumes from the archive. Without one, it uses the database only
+if its bar times are verified, so it never pays for data based on a bad time.
+
+### Repairing a shifted database
+
+A stopped import does not mean you should replace the data. Only replace a symbol
+after the steps below, and never when the result is `unknown` until you know why.
+
+1. **Stop everything that writes.** Pause paper sessions and stop the paper and
+   research workers, imports and fetches. Note each symbol's bar count, date
+   range and gaps, plus the paper sessions and campaigns that used it.
+2. **Make sure you can go back.** Back up the database and the parquet archive.
+   Restore the database backup somewhere else and check that it works.
+3. **Rehearse on that copy.** Point `DATABASE_URL` at it and run
+   `db/migrate_parquet_to_pg.py --replace --symbols MNQ`, naming only the
+   affected symbols. This deletes and reloads all of their bars. It refuses if
+   the archive lacks any stored bar.
+4. **Check the copy.** Compare counts, missing minutes and prices with the
+   archive. Check the 09:30 New York open in winter and summer, the weekends
+   when clocks change, and where the next fetch would start.
+5. **Repeat on the real database**, then restart the backend and workers to clear
+   loaded data. All symbols are saved together. If the command fails, nothing
+   has changed. To undo a finished replacement, restore the backup.
+6. **Treat older results as unverified.** Keep them, but start new backtests,
+   experiments, campaigns and paper sessions. Do not resume a paper session from
+   an old position in the data, and do not reuse a holdout that was already
+   opened as new evidence.
+
+Older backtests loaded from parquet instead of the database were always shifted.
 
 ### Still open
 

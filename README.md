@@ -73,7 +73,7 @@ The [decision records](docs/adr/) explain the main tradeoffs.
 
 ## Known limitation
 
-Databases imported with earlier versions hold bars shifted by four or five hours. The import now detects this and stops, but the data has to be re-imported and saved runs repeated. I am doing that before publishing any research results. [Details](docs/SESSION_STRATEGIES.md#older-databases-need-a-re-import)
+Databases imported with earlier versions may hold bars that are four or five hours early. The import now compares stored bars with the archive and stops if it cannot confirm their times. I am checking my own data and repeating affected runs before publishing any research results. [Details](docs/SESSION_STRATEGIES.md#checking-an-older-database)
 
 ## Quick start
 
