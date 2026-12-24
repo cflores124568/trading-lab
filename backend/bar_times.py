@@ -33,10 +33,11 @@ def stored_range(cur, symbol: str) -> tuple:
 
 
 def times_verified(cur, symbol: str, stored: tuple) -> bool:
-    """Tell whether the import has checked exactly these stored bars.
+    """Tell whether the import has already verified this symbol.
 
-    A changed count or range means something else wrote to the table, so the
-    old check no longer counts.
+    Assumes only the import writes to ohlcv_1m. A changed count or range cancels
+    the record, but an edit that keeps both goes unnoticed. The import's --verify
+    option compares every bar.
     """
     cur.execute("SELECT to_regclass('bar_time_checks')")
     if cur.fetchone()[0] is None:

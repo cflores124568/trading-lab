@@ -12,6 +12,8 @@ Before adding bars it checks that the ones already stored happened when the
 archive says they did. Bars it can't account for are never added to or deleted.
 
 Run with --dry-run first to see what it would do without writing anything.
+--verify also writes nothing and compares every stored bar, even ones an earlier
+import verified.
 --replace deletes a symbol's bars before inserting. Read
 docs/SESSION_STRATEGIES.md#stored-bar-times and back up before using it.
 """
@@ -51,8 +53,8 @@ PRICE_SCALE = 1e9
 
 VALUE_COLUMNS = ["open", "high", "low", "close", "volume"]
 
-# One cash session. Fewer matches could be a coincidence.
-MIN_SHIFTED_BARS = 390
+# One cash session. Fewer matching bars could be a coincidence.
+MIN_PROOF_BARS = 390
 
 
 #  Helpers 
@@ -114,9 +116,9 @@ def load_parquet(path: Path, symbol: str) -> pd.DataFrame:
 class StoredBars:
     """What the archive can prove about a symbol's stored bars."""
 
-    state: str  # empty, utc, shifted, mixed or unknown
+    state: str  # empty, utc, gaps, shifted, mixed or unknown
     evidence: str
-    replaceable: bool  # the archive holds every stored bar, so none would be lost
+    replaceable: bool  # proven that deleting these bars loses nothing the archive lacks
 
 
 def read_stored_bars(cur, symbol: str) -> pd.DataFrame:
@@ -158,9 +160,10 @@ def check_stored_bars(stored: pd.DataFrame, archive: pd.DataFrame) -> StoredBars
     in_range = (archive.index >= as_utc.min()) & (archive.index <= as_utc.max())
     missing = int(in_range.sum() - as_utc.isin(archive.index).sum())
 
-    if utc.all() and not shifted.all() and not missing:
-        state = "utc"
-    elif shifted.all() and not utc.all() and len(stored) >= MIN_SHIFTED_BARS:
+    enough = len(stored) >= MIN_PROOF_BARS
+    if utc.all() and not shifted.all():
+        state = "gaps" if missing else "utc"
+    elif shifted.all() and not utc.all() and enough:
         state = "shifted"
     elif (utc | shifted).all() and not utc.all() and not shifted.all():
         state = "mixed"
@@ -172,12 +175,9 @@ def check_stored_bars(stored: pd.DataFrame, archive: pd.DataFrame) -> StoredBars
         f"{int(shifted.sum()):,} match 4-5 hours early, {int((~(utc | shifted)).sum()):,} match neither, "
         f"{missing:,} archive bars missing in between"
     )
-    replaceable = (
-        state != "unknown"
-        or bool(as_utc.isin(archive.index).all())
-        or bool(as_new_york.isin(archive.index).all())
-    )
-    return StoredBars(state, evidence, replaceable)
+    # Finding some archive bar at each time is not proof: under the wrong reading
+    # it is a different bar. Every bar must match, with its values, under one reading.
+    return StoredBars(state, evidence, enough and state in ("utc", "gaps", "shifted"))
 
 
 def record_verified(cur, symbol: str) -> None:
@@ -257,7 +257,7 @@ def copy_to_db(conn, df: pd.DataFrame, symbol: str, replace: bool) -> int:
     return rows
 
 
-def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> None:
+def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool, verify: bool = False) -> None:
     """Run the full parquet → TimescaleDB migration.
 
     On reruns it imports only the new tail of each parquet file unless --replace
@@ -266,6 +266,8 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     """
     if replace and not symbols_filter:
         sys.exit("ERROR: --replace deletes stored bars. Name the symbols with --symbols.")
+    dry_run = dry_run or verify
+    requested = {symbol.upper() for symbol in symbols_filter or []}
 
     if not PARQUET_DIR.exists():
         print(f"ERROR: Parquet directory not found: {PARQUET_DIR}")
@@ -284,9 +286,13 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
         if symbol is None:
             print(f" Skipping unknown slug: {slug}")
             continue
-        if symbols_filter and symbol not in symbols_filter:
+        if requested and symbol not in requested:
             continue
         targets.append((path, symbol))
+
+    not_found = requested - {symbol for _, symbol in targets}
+    if not_found:
+        sys.exit(f"ERROR: No parquet file for {', '.join(sorted(not_found))}. Nothing was checked or changed.")
 
     if not targets:
         print("No matching parquet files found.")
@@ -295,17 +301,24 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     print(f"\n── Trading Lab — Parquet → TimescaleDB Migration ─────────────────")
     print(f" Parquet dir : {PARQUET_DIR}")
     print(f" Symbols     : {[s for _, s in targets]}")
-    print(f" Mode        : {'DRY RUN' if dry_run else ('replace' if replace else 'upsert')}")
-    print(f"──────────────────────────────────────────────────────────────────\n")
+    print(f" Mode        : {'verify' if verify else 'DRY RUN' if dry_run else ('replace' if replace else 'upsert')}")
 
     conn = get_connection()
+    print(f" Database    : {conn.info.host}:{conn.info.port}/{conn.info.dbname}")
+    print(f"──────────────────────────────────────────────────────────────────\n")
     try:
-        total_inserted = import_symbols(conn, targets, dry_run, replace)
+        total_inserted = import_symbols(conn, targets, dry_run, replace, verify)
     except BaseException:
         conn.close()
         print("\n Stopped. No bars were changed.")
         raise
-    conn.commit()
+    try:
+        conn.commit()
+    except Exception as exc:
+        raise SystemExit(
+            f"ERROR: The database did not confirm the save ({exc}), so it may or may not have happened.\n"
+            "Run this again with --verify before retrying."
+        ) from exc
     conn.close()
 
     print(f"\n── Done ──────────────────────────────────────────────────────────")
@@ -314,7 +327,9 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     print()
 
 
-def import_symbols(conn, targets: list[tuple[Path, str]], dry_run: bool, replace: bool) -> int:
+def import_symbols(
+    conn, targets: list[tuple[Path, str]], dry_run: bool, replace: bool, verify: bool
+) -> int:
     """Check and load every symbol inside the caller's transaction."""
     cur = conn.cursor()
     if dry_run:
@@ -350,16 +365,16 @@ def import_symbols(conn, targets: list[tuple[Path, str]], dry_run: bool, replace
         print(f" {len(df):>10,} bars | {start_dt} → {end_dt} | {size_mb:.1f} MB | loaded in {elapsed_load:.1f}s")
 
         stored = stored_range(cur, symbol)
-        # Replacing always needs the full comparison: it shows whether the archive has every bar.
-        if not replace and times_verified(cur, symbol, stored):
-            print(" Stored bar times were verified by an earlier import")
+        # Replacing always needs the full comparison: it proves the archive has every bar.
+        if not (replace or verify) and times_verified(cur, symbol, stored):
+            print(" Not rechecked: an earlier import verified these bars (--verify compares them all again)")
         else:
             check = check_stored_bars(read_stored_bars(cur, symbol), df)
             print(f" Stored bar times: {check.state} ({check.evidence})")
             if not (check.replaceable if replace else check.state in ("empty", "utc")):
                 refused.append(f"{symbol} ({check.state})")
 
-        if refused:
+        if refused or verify:
             continue  # nothing will be saved, but still report on the other symbols
 
         delta_df = df
@@ -393,7 +408,7 @@ def import_symbols(conn, targets: list[tuple[Path, str]], dry_run: bool, replace
 
     if refused:
         reason = (
-            "The archive does not hold every stored bar, so replacing would lose data"
+            "Could not prove the archive holds every stored bar, so replacing could lose data"
             if replace
             else "Could not confirm when the stored bars happened, so adding to them is unsafe"
         )
@@ -407,7 +422,10 @@ def parse_args():
                    help="Only migrate these symbols (e.g. NQ ES). Default: all.")
     p.add_argument("--dry-run", action="store_true",
                    help="Print what would happen without touching the DB.")
-    p.add_argument("--replace", action="store_true",
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true",
+                      help="Compare every stored bar with the archive. Writes nothing.")
+    mode.add_argument("--replace", action="store_true",
                    help="Delete a symbol's rows before inserting. Needs --symbols.")
     return p.parse_args()
 
@@ -418,4 +436,5 @@ if __name__ == "__main__":
         symbols_filter=args.symbols,
         dry_run=args.dry_run,
         replace=args.replace,
+        verify=args.verify,
     )

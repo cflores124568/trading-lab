@@ -37,6 +37,8 @@ import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 from dotenv import load_dotenv
 
 from bar_times import archive_times, stored_range, times_verified
@@ -56,10 +58,6 @@ DEFAULT_SYMBOLS = ["NQ.c.0", "MNQ.c.0", "ES.c.0", "MES.c.0", "GC.c.0", "MGC.c.0"
 DATA_DIR = Path(__file__).parent / "data" / "futures_1m"
 COST_CAP_USD = 40.0  #abort if a single fetch costs more than this... 
 FALLBACK_START = "2024-01-01T00:00:00"
-
-class UnverifiedBarTimes(RuntimeError):
-    """The database has bars, but nothing proves what time they happened."""
-
 
 #Helpers
 def parquet_path(symbol: str) -> Path:
@@ -83,6 +81,32 @@ def _format_resume_ts(value) -> str | None:
 
     last_plus_one = ts + pd.Timedelta(minutes=1)
     return last_plus_one.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def check_appendable(symbols: list[str]) -> None:
+    """Stop unless new bars can be added to each existing archive.
+
+    Runs before anything is paid for. Otherwise a mismatch shows up only when
+    saving, after the data has been billed.
+    """
+    for symbol in symbols:
+        path = parquet_path(symbol)
+        if not path.exists():
+            continue
+        types = {field.name: field.type for field in pq.read_schema(path)}
+        ts = types.get("ts_event")
+        try:
+            if not (ts and pa.types.is_timestamp(ts) and ts.tz is None):
+                raise ValueError("ts_event must be New York time without a timezone")
+            wrong = [
+                name for name in ("open", "high", "low", "close", "volume")
+                if name not in types or not pa.types.is_integer(types[name])
+            ]
+            if wrong or "symbol" not in types:
+                raise ValueError(f"expected whole-number prices and volume plus a symbol, got {types}")
+            archive_times(pd.read_parquet(path, columns=["ts_event"]))
+        except ValueError as exc:
+            sys.exit(f"ERROR: Can't add new bars to {path.name}: {exc}. Nothing was fetched.")
 
 
 def get_last_stored_ts_parquet(symbol: str) -> str | None:
@@ -124,9 +148,9 @@ def get_last_stored_ts_db(symbol: str) -> str | None:
     if not bars:
         return None
     if not verified:
-        raise UnverifiedBarTimes(
+        raise RuntimeError(
             f"The database has {bars:,} {db_symbol(symbol)} bars with unverified times, so resuming "
-            "from them could pay for the same data twice or leave a gap. Pass --start to choose a date. "
+            "from them could pay for the same data twice or leave a gap. "
             "See docs/SESSION_STRATEGIES.md#stored-bar-times."
         )
     return _format_resume_ts(last)
@@ -136,7 +160,8 @@ def resolve_incremental_start(symbol: str, state_source: str) -> tuple[str, str]
     """Resolve the next fetch timestamp, archive first.
 
     New bars are appended to the archive, so resuming from anywhere else can
-    leave a hole in it.
+    leave a hole in it. Not knowing what the database holds is different from
+    knowing it is empty: only an empty one falls back to the default start.
     """
     if state_source in ("auto", "parquet"):
         parquet_ts = get_last_stored_ts_parquet(symbol)
@@ -147,13 +172,14 @@ def resolve_incremental_start(symbol: str, state_source: str) -> tuple[str, str]
         try:
             db_ts = get_last_stored_ts_db(symbol)
         except RuntimeError as exc:
-            if state_source == "db" or isinstance(exc, UnverifiedBarTimes):
-                print(f"ERROR: {exc}")
-                sys.exit(1)
-            print(f"WARN: {exc} Using the default start for {symbol}.")
-        else:
-            if db_ts is not None:
-                return db_ts, "db"
+            print(f"ERROR: {exc}")
+            print(
+                "To choose the range yourself, replace --update with --start. To ignore the "
+                f"database and start from {FALLBACK_START}, add --state-source parquet."
+            )
+            sys.exit(1)
+        if db_ts is not None:
+            return db_ts, "db"
 
     return FALLBACK_START, "fallback"
 
@@ -229,6 +255,7 @@ def fetch_and_save(
     Databento returns all symbols interleaved in a single response —
     we split on the 'symbol' column after converting to DataFrame.
     """
+    check_appendable(symbols)
     cost = check_cost(client, symbols, start, end)
 
     if dry_run:

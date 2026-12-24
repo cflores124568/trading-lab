@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import uuid
 
 import pandas as pd
@@ -161,6 +161,68 @@ class ArchiveClockTests(ArchiveCase):
         self.assertEqual(fetch_databento.get_last_stored_ts_parquet("MNQ.c.0"), "2023-07-05T13:31:00")
 
 
+class PaidFetchTests(ArchiveCase):
+    """Problems must surface before Databento is asked for billable data."""
+
+    def fetch(self, *times):
+        """Run the real save path. The mocked provider returns one bar per New York time."""
+        bars = pd.DataFrame(
+            {"open": 10**11, "high": 10**11, "low": 10**11, "close": 10**11, "volume": 7, "symbol": "MNQ.c.0"},
+            index=pd.DatetimeIndex(times, tz="America/New_York", name="ts_event"))
+        client = MagicMock()
+        client.metadata.get_cost.return_value = 1.0
+        client.timeseries.get_range.return_value.to_df.return_value = bars
+        with redirect_stdout(io.StringIO()):
+            try:
+                fetch_databento.fetch_and_save(client, ["MNQ.c.0"], "2023-07-05", "2023-07-06")
+            finally:
+                self.billable = client.timeseries.get_range.called
+
+    def test_new_bars_are_appended_and_read_back_in_utc(self):
+        self.fetch("2023-07-05 15:59", "2023-07-05 16:00")
+        self.assertTrue(self.billable)
+        df, _, _ = data_loader._load_parquet_frame("MNQ")
+        self.assertEqual((len(df), df.index[-1]), (781, pd.Timestamp("2023-07-05T20:00Z")))
+
+    def test_archives_that_cannot_be_appended_to_stop_before_paying(self):
+        bar = next(archive_rows(SUMMER))
+        bad = {
+            "timezone": {**bar, "ts_event": pd.Timestamp("2023-07-05T13:30Z").to_pydatetime()},
+            "text time": {**bar, "ts_event": "2023-07-05 09:30"},
+            "decimal prices": {**bar, "open": 100.0},
+            "missing column": {k: v for k, v in bar.items() if k != "volume"},
+            "repeated hour": {**bar, "ts_event": datetime(2023, 11, 5, 1, 30)},
+        }
+        for name, row in bad.items():
+            with self.subTest(name):
+                self.write(row)
+                before = self.path.read_bytes()
+                with self.assertRaises(SystemExit):
+                    self.fetch("2023-07-05 09:31")
+                self.assertFalse(self.billable)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    def test_unreachable_database_never_becomes_a_default_paid_range(self):
+        self.path.unlink()
+        for url in ("", "postgresql://nobody@127.0.0.1:1/none"):
+            with self.subTest(url=url), patch.dict(os.environ, {"DATABASE_URL": url}), redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    fetch_databento.resolve_incremental_start("MNQ.c.0", "auto")
+                # Ignoring the database has to be asked for.
+                self.assertEqual(fetch_databento.resolve_incremental_start("MNQ.c.0", "parquet")[1], "fallback")
+
+
+class ImportRequestTests(ArchiveCase):
+    def test_every_requested_symbol_needs_an_archive_before_connecting(self):
+        connect = patch.object(migration, "get_connection", side_effect=AssertionError("connected"))
+        for symbols in (["MNQ", "ES"], ["ES"], ["TYPO"]):
+            for options in ({"dry_run": True}, {"replace": True}, {"verify": True}, {}):
+                with self.subTest(symbols=symbols, **options), connect, redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stop:
+                        migration.migrate(symbols, **{"dry_run": False, "replace": False, **options})
+                    self.assertIn(symbols[-1], str(stop.exception))
+
+
 class StoredBarCheckTests(ArchiveCase):
     """What the import may conclude from stored bars. No database needed."""
 
@@ -189,7 +251,7 @@ class StoredBarCheckTests(ArchiveCase):
             "old import, Los Angeles database": (self.relabel(good, "America/Los_Angeles"), "unknown"),
             "shifted history behind 500 correct bars": (pd.concat([shifted.iloc[:280], good.iloc[280:]]), "mixed"),
             "revised bar": (revised, "unknown"),
-            "missing bar": (good.drop(good.index[5]), "unknown"),
+            "missing bar": (good.drop(good.index[5]), "gaps"),
             "too few to call shifted": (shifted.iloc[:10], "unknown"),
         }
         for name, (stored, state) in cases.items():
@@ -215,37 +277,64 @@ class StoredBarCheckTests(ArchiveCase):
         archive = pd.concat([bar + 1, bar.set_axis(bar.index + timedelta(hours=5))]).rename_axis("ts").reset_index()
         self.assertEqual(self.check(bar, archive).state, "unknown")
 
-    def test_refetched_bars_can_still_be_replaced(self):
-        revised = self.good + 1
-        check = self.check(revised)
-        self.assertEqual((check.state, check.replaceable), ("unknown", True))
+    def test_replace_needs_every_stored_bar_in_the_archive_with_its_values(self):
+        # Bars run straight through, so a wrong reading of the time still lands on some bar.
+        self.write(*archive_rows(WINTER, count=690))
+        archive = migration.load_parquet(self.path, "MNQ")
+        good = archive.set_index("ts")[migration.VALUE_COLUMNS]
+        shifted = self.relabel(good.iloc[-390:])
+        lost = pd.Timestamp("2023-01-03T22:50Z")
+        self.assertIn(lost, good.index[-390:])
+        without = archive[archive.ts != lost]
+        self.assertTrue(shifted.index.isin(without.ts).all())  # the trap: every wrong time exists
+        two_copies = pd.concat([good.iloc[:300], self.relabel(good.iloc[300:301])]).sort_index()
+        cases = {
+            "shifted, complete archive": (shifted, archive, True),
+            "correct, complete archive": (good, archive, True),
+            "correct, but bars were missed": (good.drop(good.index[5]), archive, True),
+            "nothing stored": (good.iloc[:0], archive, True),
+            "shifted, archive lost one bar": (shifted, without, False),
+            "correct, archive lost one bar": (good.iloc[-390:], without, False),
+            "one shifted bar among correct ones": (two_copies[~two_copies.index.duplicated()], archive, False),
+            "both readings mixed": (pd.concat([shifted.iloc[:100], good.iloc[-100:]]), archive, False),
+            "every value revised": (good + 1, archive, False),
+            "too few to prove anything": (good.iloc[:10], archive, False),
+        }
+        for name, (stored, source, allowed) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.check(stored, source).replaceable, allowed)
 
 
 @unittest.skipUnless(os.environ.get("PAPER_FENCING_TEST_DSN"), "requires isolated PAPER_FENCING_TEST_DSN")
 class DatabaseClockTests(ArchiveCase):
     @classmethod
-    def setUpClass(cls):
+    def schema(cls):
+        return ("CREATE TABLE ohlcv_1m (ts TIMESTAMPTZ NOT NULL, symbol TEXT NOT NULL, open FLOAT8, high FLOAT8,"
+                " low FLOAT8, close FLOAT8, volume FLOAT8, UNIQUE (symbol, ts))")
+
+    @classmethod
+    def admin(cls, statement, dsn=None):
         import psycopg2
+
+        with closing(psycopg2.connect(dsn or os.environ["PAPER_FENCING_TEST_DSN"])) as connection:
+            connection.autocommit = True
+            cursor = connection.cursor()
+            cursor.execute(statement)
+            return cursor.fetchall() if cursor.description else None
+
+    @classmethod
+    def setUpClass(cls):
         from psycopg2.extensions import make_dsn
 
-        dsn = os.environ["PAPER_FENCING_TEST_DSN"]
-
-        def admin(statement):
-            with closing(psycopg2.connect(dsn)) as connection:
-                connection.autocommit = True
-                connection.cursor().execute(statement)
-
         cls.dsn = {}
+        schema = cls.schema()
         for zone in ("UTC", "America/New_York"):
             name = "market_time_" + uuid.uuid4().hex
-            admin(f"CREATE DATABASE {name}")
-            cls.addClassCleanup(admin, f"DROP DATABASE {name}")
-            admin(f"ALTER DATABASE {name} SET timezone = '{zone}'")
-            cls.dsn[zone] = make_dsn(dsn, dbname=name)
-            with closing(psycopg2.connect(cls.dsn[zone])) as connection, connection:
-                connection.cursor().execute(
-                    "CREATE TABLE ohlcv_1m (ts TIMESTAMPTZ NOT NULL, symbol TEXT NOT NULL, open FLOAT8, high FLOAT8,"
-                    " low FLOAT8, close FLOAT8, volume FLOAT8, UNIQUE (symbol, ts))")
+            cls.admin(f"CREATE DATABASE {name} TEMPLATE template0")
+            cls.addClassCleanup(cls.admin, f"DROP DATABASE {name} WITH (FORCE)")
+            cls.admin(f"ALTER DATABASE {name} SET timezone = '{zone}'")
+            cls.dsn[zone] = make_dsn(os.environ["PAPER_FENCING_TEST_DSN"], dbname=name)
+            cls.admin(schema, cls.dsn[zone])
 
     def use(self, zone):
         """Point the app and the migration at one database, through the app's own pool."""
@@ -331,6 +420,29 @@ class DatabaseClockTests(ArchiveCase):
         self.assertEqual(self.sql("SELECT count(*) FROM ohlcv_1m"), [(780,)])
         self.assertEqual(self.sql("SELECT bars FROM bar_time_checks"), [(780,)])
 
+    def test_verify_ignores_the_earlier_check_and_writes_nothing(self):
+        self.use("UTC")
+        self.migrate()
+        self.assertIn("Not rechecked", self.migrate(dry_run=True))
+        # Same count and range, so only a full comparison can notice this edit.
+        self.sql("UPDATE ohlcv_1m SET close = close + 1 WHERE ts = '2023-01-03T14:35Z'")
+        before = self.load_dump()
+        self.assertIn("Not rechecked", self.migrate(dry_run=True))
+        with self.assertRaises(SystemExit) as stop:
+            self.migrate(verify=True)
+        self.assertIn("MNQ (unknown)", str(stop.exception))
+        self.assertEqual(self.load_dump(), before)
+
+    def test_unconfirmed_save_says_to_verify_before_retrying(self):
+        self.use("UTC")
+        real = migration.get_connection()
+        self.addCleanup(real.close)
+        connection = MagicMock(wraps=real)
+        connection.commit.side_effect = ConnectionError("connection lost")
+        with patch.object(migration, "get_connection", return_value=connection), self.assertRaises(SystemExit) as stop:
+            self.migrate()
+        self.assertIn("--verify", str(stop.exception))
+
     def test_outside_writes_cancel_the_earlier_check(self):
         self.use("UTC")
         self.write(*archive_rows(WINTER))
@@ -359,19 +471,28 @@ class DatabaseClockTests(ArchiveCase):
         self.assertEqual(self.load_dump(), before)
         self.assertEqual(self.sql("SELECT to_regclass('bar_time_checks')"), [(None,)])
 
-    def test_failure_partway_saves_nothing(self):
+    def test_failure_partway_restores_every_symbol_and_its_record(self):
         self.use("UTC")
+        self.write(*archive_rows(WINTER))
+        pq.write_table(pq.read_table(self.path), self.folder / "ES_c_0.parquet")
+        self.migrate()
+        checks = "SELECT * FROM bar_time_checks ORDER BY symbol"
+        before = self.load_dump(), self.sql(checks)
+        self.write(*archive_rows(WINTER), *archive_rows(SUMMER))
         pq.write_table(pq.read_table(self.path), self.folder / "ES_c_0.parquet")
         real = migration.copy_to_db
 
         def fail_on_second(conn, df, symbol, replace):
+            rows = real(conn, df, symbol, replace)
             if symbol == "MNQ":
                 raise RuntimeError("disk full")
-            return real(conn, df, symbol, replace)
+            return rows
 
-        with patch.object(migration, "copy_to_db", fail_on_second), self.assertRaises(RuntimeError):
-            self.migrate()
-        self.assertEqual(self.load_dump(), [])
+        for options in ({}, {"replace": True, "symbols_filter": ["ES", "MNQ"]}):
+            with self.subTest(**options), patch.object(migration, "copy_to_db", fail_on_second):
+                with self.assertRaises(RuntimeError):
+                    self.migrate(**options)
+                self.assertEqual((self.load_dump(), self.sql(checks)), before)
 
     def test_dry_run_writes_nothing(self):
         self.use("UTC")
@@ -383,17 +504,30 @@ class DatabaseClockTests(ArchiveCase):
         import psycopg2
 
         self.use("UTC")
+        self.write(*archive_rows(WINTER))
+        self.migrate()
+        self.sql("DROP TABLE bar_time_checks")
+        self.write(*archive_rows(WINTER), *archive_rows(SUMMER))
         real = migration.check_stored_bars
+        # An edit to stored bars, a new bar beside them, and one in a month with no bars yet.
+        writes = ("UPDATE ohlcv_1m SET close = 1", "DELETE FROM ohlcv_1m",
+                  "INSERT INTO ohlcv_1m VALUES ('2023-01-03T12:00Z', 'MNQ', 1, 1, 1, 1, 1)",
+                  "INSERT INTO ohlcv_1m VALUES ('2023-03-01T12:00Z', 'MNQ', 1, 1, 1, 1, 1)")
+        blocked = []
 
         def write_meanwhile(*args):
-            with closing(psycopg2.connect(self.dsn["UTC"])) as other, self.assertRaises(psycopg2.errors.LockNotAvailable):
-                cursor = other.cursor()
-                cursor.execute("SET lock_timeout = '50ms'")
-                cursor.execute("INSERT INTO ohlcv_1m VALUES (now(), 'MNQ', 1, 1, 1, 1, 1)")
+            for statement in writes:
+                with closing(psycopg2.connect(self.dsn["UTC"])) as other:
+                    cursor = other.cursor()
+                    cursor.execute("SET lock_timeout = '50ms'")
+                    with self.assertRaises(psycopg2.errors.LockNotAvailable):
+                        cursor.execute(statement)
+                    blocked.append(statement)
             return real(*args)
 
         with patch.object(migration, "check_stored_bars", write_meanwhile):
             self.migrate()
+        self.assertEqual(len(blocked), len(writes))
         self.assertEqual(self.sql("SELECT count(*) FROM ohlcv_1m"), [(780,)])
 
     def test_replace_repairs_a_shifted_table(self):
@@ -403,15 +537,28 @@ class DatabaseClockTests(ArchiveCase):
         self.assertEqual(self.sql("SELECT count(*), min(ts) FROM ohlcv_1m"), [(780, pd.Timestamp("2023-01-03T14:30Z"))])
         self.assertEqual(self.sql("SELECT bars FROM bar_time_checks"), [(780,)])
 
+    def test_replace_leaves_other_symbols_alone(self):
+        self.use("UTC")
+        pq.write_table(pq.read_table(self.path), self.folder / "ES_c_0.parquet")
+        self.migrate(symbols_filter=["ES"])
+        others = "SELECT * FROM ohlcv_1m WHERE symbol = 'ES' ORDER BY ts", "SELECT * FROM bar_time_checks WHERE symbol = 'ES'"
+        before = [self.sql(query) for query in others]
+        self.shift()
+        self.migrate(replace=True, symbols_filter=["MNQ"])
+        self.assertEqual([self.sql(query) for query in others], before)
+        self.assertEqual(self.sql("SELECT symbol, bars FROM bar_time_checks ORDER BY symbol"), [("ES", 780), ("MNQ", 780)])
+
     def test_replace_never_deletes_bars_the_archive_lacks(self):
         self.use("UTC")
         self.shift()
         before = self.load_dump()
-        self.write(*archive_rows(SUMMER))
-        for symbols in (None, ["MNQ"]):
-            with self.subTest(symbols=symbols), self.assertRaises(SystemExit):
+        everything = [*archive_rows(WINTER), *archive_rows(SUMMER)]
+        for name, rows, symbols in (("no symbols named", everything, None), ("missing history", everything[390:], ["MNQ"]),
+                                    ("one missing bar", everything[:200] + everything[201:], ["MNQ"])):
+            self.write(*rows)
+            with self.subTest(name), self.assertRaises(SystemExit):
                 self.migrate(replace=True, symbols_filter=symbols)
-        self.assertEqual(self.load_dump(), before)
+            self.assertEqual(self.load_dump(), before)
 
     def test_paid_fetch_resumes_only_from_verified_bars(self):
         self.use("UTC")
@@ -425,6 +572,34 @@ class DatabaseClockTests(ArchiveCase):
             self.migrate(replace=True, symbols_filter=["MNQ"])
             for source in ("auto", "db"):
                 self.assertEqual(resume("MNQ.c.0", source), ("2023-07-05T20:00:00", "db"))
+
+
+class HypertableClockTests(DatabaseClockTests):
+    """The same tests on the production schema. CI provides TimescaleDB."""
+
+    @classmethod
+    def schema(cls):
+        if not cls.admin("SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb'"):
+            if os.environ.get("CI"):
+                raise AssertionError("CI must run these tests on TimescaleDB")
+            raise unittest.SkipTest("requires TimescaleDB")
+        return (Path(migration.__file__).parent / "schema.sql").read_text()
+
+    def test_bars_are_stored_in_monthly_chunks(self):
+        self.use("UTC")
+        self.migrate()
+        self.assertEqual(self.sql("SELECT count(*) FROM show_chunks('ohlcv_1m')"), [(2,)])
+
+    def test_hourly_bars_are_right_after_a_repair_and_full_refresh(self):
+        self.use("UTC")
+        refresh = "CALL refresh_continuous_aggregate('ohlcv_1h', NULL, NULL)"
+        self.shift()
+        self.admin(refresh, self.dsn["UTC"])
+        first = "SELECT min(bucket) FROM ohlcv_1h WHERE symbol = 'MNQ'"
+        self.assertEqual(self.sql(first), [(pd.Timestamp("2023-01-03T09:00Z"),)])
+        self.migrate(replace=True, symbols_filter=["MNQ"])
+        self.admin(refresh, self.dsn["UTC"])
+        self.assertEqual(self.sql(first), [(pd.Timestamp("2023-01-03T14:00Z"),)])
 
 
 if __name__ == "__main__":

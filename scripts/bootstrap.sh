@@ -108,7 +108,7 @@ run_migration() {
 
   log "Importing parquet files into TimescaleDB"
   (cd "$BACKEND_DIR" && "$python_cmd" db/migrate_parquet_to_pg.py) \
-    || fail "The database is running, but the import stopped and changed no bars. The reason and the affected symbols are above."
+    || fail "The database is running, but the import did not finish. The reason is above."
 }
 
 main() {
