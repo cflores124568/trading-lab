@@ -91,10 +91,10 @@ bother building it when one of these is true:
 
 ## Local Build
 
-Run this from `backend/cpp` (the venv already carries the build tooling):
+Run this from the repository root:
 
 ```bash
-cd /Users/christopherflores/trading-lab/backend
+cd backend
 ./venv/bin/python -m pip install pybind11 cmake
 cd cpp
 ../venv/bin/python -m cmake -B build -DCMAKE_BUILD_TYPE=Release \

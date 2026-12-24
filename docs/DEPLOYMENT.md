@@ -323,7 +323,7 @@ docker compose ps
 Local ARM64 measurements for the five containers were 505 MiB idle and
 531 MiB during a 50,000-bar backtest. About 1.48 GiB remains before OS,
 Docker, cache and build overhead. Measure under load before adding one
-Phase 5B worker using the existing x-backend Compose anchor. Swap is a
+AI trader worker using the existing x-backend Compose anchor. Swap is a
 fallback. Keep one Uvicorn worker.
 
 Later, scope Bedrock access through the instance role without API keys.

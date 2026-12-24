@@ -1,37 +1,36 @@
 # Paper Trading Operator Guide
 
-This is the practical guide for Trading Lab's paper workflow. The `PHASE_3*.md`
-files record engineering decisions; this document explains what to run, what to
-click, and what state to expect.
+This is the practical guide for Trading Lab's paper workflow. It explains what
+to run, what to click and what state to expect. For how it works underneath, see
+the [paper runner](PAPER_RUNNER.md) and [worker recovery](WORKER_RECOVERY.md).
 
 Trading Lab remains paper-only. It does not connect to a broker, place real
 orders, or consume Databento MBP-1 yet.
 
 ## Quick start
 
-Run each process in a separate terminal.
+Run each process in a separate terminal, starting from the repository root.
 
 ```bash
 # Terminal 1: create backend/.env if needed and start TimescaleDB
-cd /Users/christopherflores/trading-lab
 npm run bootstrap
 ```
 
 ```bash
 # Terminal 2: start FastAPI
-cd /Users/christopherflores/trading-lab/backend
+cd backend
 ./venv/bin/uvicorn main:app --reload
 ```
 
 ```bash
 # Terminal 3: start the durable paper worker
-cd /Users/christopherflores/trading-lab/backend
+cd backend
 ./venv/bin/python paper_runner_worker.py
 ```
 
 ```bash
 # Terminal 4: start SolidJS
-cd /Users/christopherflores/trading-lab/frontend
+cd frontend
 npm run dev
 ```
 
@@ -43,7 +42,7 @@ local worker. Multiple workers are lease-safe, but the extra process makes local
 operation harder to understand. Check with:
 
 ```bash
-cd /Users/christopherflores/trading-lab/backend
+cd backend
 docker compose ps
 ```
 
@@ -286,66 +285,17 @@ Promote a different experiment run to a new candidate. The current model is one
 paper session per candidate rather than multiple disposable sessions attached
 to the same candidate.
 
-## Current boundary
+## Strategies from Alpha Lab
 
-Phase 3C froze paper policy, risk, approval, and execution semantics. Phase 3D
-added MCP inspection and audited notes. Phase 3E moved runner ownership into a
-durable leased worker. Phase 3F froze the provider-neutral BBO/trade intake
-contract. The next market-data step is the Databento MBP-1 adapter and paper
-soak testing; real brokerage execution remains out of scope.
+A strategy validated in [Alpha Lab](ALPHA_LAB.md) reaches paper trading through
+its own handoff on the campaign screen. The handoff creates a candidate, a paper
+bot draft and a draft session. It does not start anything. Complete the normal
+candidate review and paper bot steps before running it.
 
-The next research milestone is documented separately in
-[`PHASE_4_ROADMAP.md`](../PHASE_4_ROADMAP.md). That roadmap splits Alpha Lab
-into six deliberately bounded phases: research persistence, robust evaluation,
-an unattended worker, the operator frontend, agentic hypothesis generation,
-and forward paper qualification.
+These sessions start in shadow mode. Autonomous mode is blocked while evidence
+is being collected, and approval mode unlocks after enough shadow observations
+and decisions. Refresh the evidence in Alpha Lab, then pause the session before
+recording the final outcome. A qualified result does not authorize live trading.
 
-Alpha Lab Phases 4A and 4B are backend-only foundations. They persist
-research campaigns and trials, validate walk-forward evidence, freeze research
-finalists, and keep final holdout evidence sealed until a one-time evaluation.
-They do not create candidates or paper sessions, and they do not change or
-advance this guide's paper runtime. Phase 4C is the first phase that may add an
-unattended research worker.
-
-Phase 4C now provides that separate durable research worker. Run
-`./venv/bin/python research_search_worker.py` locally, or use the
-`research_worker` Docker Compose service. It searches development partitions
-only and cannot create candidates, paper sessions, policy decisions, or paper
-orders. The paper worker and research worker are separate processes with
-separate lease tables.
-
-Phase 4D adds the **Alpha Lab** operator screens at `/alpha-lab`. Draft creation
-shows exact chronological partitions after the backend calculates them. Launch
-review shows the deterministic grid size, trial cap, and wall-clock cap before
-work is queued. Campaign detail keeps failed attempts visible and separates
-validation ranking from sealed-holdout results.
-
-A manual Alpha Lab promotion records a validated research candidate only after
-all validation gates pass and the finalist is frozen. It does not create an
-experiment candidate, paper bot, paper session, runner intent, policy decision,
-or order.
-
-Phase 4E adds a bounded backend contract for agent-proposed hypotheses. An
-operator configures hypothesis and trial budgets first; unsupported, unsafe,
-duplicate, near-duplicate, and over-budget attempts remain visible with
-rejection reasons. Accepted proposals compile to the normal research trial
-shape, but they do not run automatically. A human must explicitly invoke the
-research execution route, after which the existing Alpha Lab validation and
-finalist screens remain the review surface. The agent cannot change execution
-assumptions or risk limits, promote a candidate, create or advance a paper
-session, or place an order.
-
-Phase 4F adds the explicit operator-controlled seam after that promotion. A
-holdout-qualified finalist can be handed to one ordinary candidate, paper-bot
-draft, and draft paper session from the Alpha Lab campaign screen. The handoff
-does not start or advance the session. Complete the normal candidate review and
-paper-bot readiness steps before running it.
-
-Forward qualification starts in shadow mode. Autonomous-paper mode is blocked
-while evidence is collecting, and approval-required mode stays blocked until
-the configured minimum shadow observations and actionable decisions have been
-recorded. Back in Alpha Lab, refresh the durable evidence snapshot to review
-behavior drift, modeled execution cost, risk blocks, and all gates. Pause the
-session before recording the one-way qualified or rejected outcome. A qualified
-paper result is evidence under this protocol, not authorization for live
-trading or a guarantee of profitability.
+The Alpha Lab search worker is a separate process with its own leases. It cannot
+create candidates, sessions or orders.

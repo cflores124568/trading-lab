@@ -32,6 +32,17 @@ enabled_tools = [
 Set up the backend virtual environment first. Start Docker for database
 access. Restart Codex and check that `trading_lab` appears under MCP servers.
 
+## Tools
+
+| Tool | Purpose |
+| --- | --- |
+| `list_candidates` | List candidates, optionally by status |
+| `get_candidate` | Inspect one candidate and its paper handoff |
+| `list_paper_sessions` | List paper sessions and runner health |
+| `get_paper_session` | Inspect execution, policy, risk and scorecard state |
+| `list_policy_decisions` | Inspect recent proposals, blocks and resolutions |
+| `add_operator_note` | Add an audited note to a paper session |
+
 ## Resources
 
 Resources provide stable JSON context without asking an agent to choose and
@@ -59,6 +70,10 @@ modify a candidate or place an order.
 `mcp-operator` as the actor on an `operator_note_added` event. A retry with
 the same key and arguments returns the original event. The server rejects
 a reused key if the arguments change.
+
+The server runs over stdio, so it adds no network control surface. Any future
+control tool must use the same approval and risk services as the API and prove
+it cannot bypass them.
 
 ## Manual smoke test
 

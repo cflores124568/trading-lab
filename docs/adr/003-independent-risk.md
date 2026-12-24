@@ -1,6 +1,6 @@
 # 003. Keep risk checks outside the policy
 
-**In use since Phase 3C.**
+**In use.**
 
 A policy can propose a buy when the configured order size is two
 contracts and the session limit is one. The limit must hold even if

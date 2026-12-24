@@ -4,6 +4,11 @@ Use Conventional Commit subjects in the form `type(scope): imperative summary`.
 For features, use `feat(scope)` and start the summary with a lowercase
 imperative verb, as in `feat(agent): implement MNQ session replay`.
 
+Start with the [README](README.md) and [roadmap](ROADMAP.md). Update the roadmap
+when a feature's status changes, and use plain feature names, not phase numbers.
+If present, `docs/HANDOFF.local.md` tracks detailed work and private experiments.
+Keep local runs and private research out of Git.
+
 Trading Lab is split across a SolidJS frontend, a FastAPI/Python backend, and a
 small C++ backtest kernel. Keep those boundaries in mind and only reach across
 them when the change really needs it.
@@ -18,10 +23,9 @@ Useful docs:
 - [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md)
 - [`frontend/README.md`](./frontend/README.md)
 
-Alpha Lab work has a durable project roadmap in
-[`PHASE_4_ROADMAP.md`](./PHASE_4_ROADMAP.md). Read it before planning or
-implementing any Phase 4 work. Its later phases provide context only: never
-implement beyond the specific phase or slice the user requested.
+Read [`docs/ALPHA_LAB.md`](./docs/ALPHA_LAB.md) before planning or implementing
+Alpha Lab work. Its safety boundary applies to every change. Never implement
+beyond the specific slice the user requested.
 
 Don’t waste time editing generated stuff unless you really mean to:
 `frontend/dist`, `frontend/node_modules`, `backend/venv`, `backend/cpp/build`,
