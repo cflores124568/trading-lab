@@ -73,7 +73,7 @@ The [decision records](docs/adr/) explain the main tradeoffs.
 
 ## Known limitation
 
-Opening Range Breakout and VWAP strategies can misread the trading session when market data arrives without a timezone. I am fixing this before publishing any research results. [Details](docs/SESSION_STRATEGIES.md#known-timestamp-issue)
+Databases imported with earlier versions hold bars shifted by four or five hours. The import now detects this and stops, but the data has to be re-imported and saved runs repeated. I am doing that before publishing any research results. [Details](docs/SESSION_STRATEGIES.md#older-databases-need-a-re-import)
 
 ## Quick start
 

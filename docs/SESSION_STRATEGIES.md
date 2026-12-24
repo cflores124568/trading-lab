@@ -12,7 +12,7 @@ catalog; the agentic hypothesis allowlist is unchanged.
   `930` means 09:30 and `1600` means 16:00.
 - Aware input timestamps are converted to New York. Session strategies interpret
   naive timestamps as UTC. CSV imports should use UTC or explicit offsets.
-  **Check the source first.** See the [known timestamp issue](#known-timestamp-issue).
+  See [stored bar times](#stored-bar-times).
 - Timestamps label bar starts. These strategies accept whole-minute intraday
   bars of at most one hour, aligned with the configured session start.
   Daily/weekly bars are unsupported.
@@ -25,21 +25,39 @@ catalog; the agentic hypothesis allowlist is unchanged.
   Without brackets, positions can remain open overnight. VWAP is **not** an
   automatic take-profit exit. No additional exit mode was added to the kernel.
 
-## Known timestamp issue
+## Stored bar times
 
-The [Databento writer](../backend/fetch_databento.py) saves New York local times
-without a timezone. The [frame normalizer](../backend/services/data_loader.py)
-leaves them unchanged, and these [strategies](../backend/services/session_strategies.py)
-read them as UTC. On that path the session shifts by four or five hours.
+The [Databento archive](../backend/fetch_databento.py) keeps New York wall time
+without a timezone. Everything that reads it converts to UTC: the
+[parquet loader](../backend/services/data_loader.py), the
+[database import](../backend/db/migrate_parquet_to_pg.py) and the fetch resume
+point. [AI replay](../backend/agent_sessions.py) reads the same file as New York
+time. App database connections always use UTC.
+[Tests](../backend/test_market_timestamps.py) check that one bar means the same
+moment on every path, in winter and summer.
 
-Reproduced with synthetic one-minute bars starting at 09:30 New York on January
-3 and July 5, 2023. With timezone-free New York times, 0 of 17 bars qualified
-for session entry. With the equivalent UTC times, all 17 qualified and one
-breakout fired.
+### Older databases need a re-import
 
-This shows how the error can happen. It does not show which saved runs are
-affected. Check the [database migration](../backend/db/migrate_parquet_to_pg.py)
-separately. The fix is next on the [roadmap](../ROADMAP.md).
+Earlier versions of the import labeled New York times as UTC, so stored bars sit
+four or five hours early. Session strategies then look for the 09:30 open in the
+wrong place, and anything grouped by trading day can be wrong too.
+
+The import now compares stored bars with the archive. If they use the old times,
+it stops without changing them. To repair the data:
+
+1. Pause running paper sessions and back up the database.
+2. From `backend/`, run `./venv/bin/python db/migrate_parquet_to_pg.py --replace`.
+   This deletes and reloads the bars for each symbol in the archive.
+3. Rerun saved backtests, experiments and campaigns that used the old bars.
+   Their saved trade times will not line up with the corrected candles.
+
+Runs loaded from parquet instead of the database were shifted the same way.
+
+### Still open
+
+Daily and weekly bars are cut at midnight UTC, not at the 18:00 New York start of
+the trading day. The session strategies use fixed hours and do not know about
+holidays or early closes.
 
 ## ORB (`orb`)
 
