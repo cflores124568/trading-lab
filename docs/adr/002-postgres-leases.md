@@ -1,6 +1,6 @@
 # 002. Give paper workers Postgres leases
 
-**In use since Phase 3E.**
+**In use.**
 
 The API already stores which sessions should run in Postgres. A worker
 can query those rows directly. A job broker would deliver work, but it

@@ -1,4 +1,4 @@
-# 001. Route model proposals through Phase 3C approval
+# 001. Route model proposals through paper approval
 
 **Proposed.** The runner uses a deterministic policy today. It has no model client.
 
@@ -11,7 +11,7 @@ Call the model outside the transaction. When the reply arrives, verify that
 the request still belongs to the current session and bar. Discard stale
 replies. Validate the proposed actions before asking anyone to approve them.
 
-Use Phase 3C's `pending_decision` only once a valid proposal exists.
+Use the paper runner's `pending_decision` only once a valid proposal exists.
 Keep the outstanding model request separate. An operator must be able to
 see exactly what they are approving. The model cannot resolve the decision.
 

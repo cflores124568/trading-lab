@@ -10,9 +10,9 @@ catalog; the agentic hypothesis allowlist is unchanged.
 - Default entry session: 09:30–16:00 in `America/New_York`, with daylight saving
   handled by timezone conversion. Times are editable numeric HHMM values:
   `930` means 09:30 and `1600` means 16:00.
-- Aware input timestamps are converted to New York. Naive input timestamps
-  are interpreted as UTC, matching the Databento historical datasets. CSV
-  imports should use UTC or explicit timezone offsets.
+- Aware input timestamps are converted to New York. Session strategies interpret
+  naive timestamps as UTC. CSV imports should use UTC or explicit offsets.
+  **Check the source first.** See the [known timestamp issue](#known-timestamp-issue).
 - Timestamps label bar starts. These strategies accept whole-minute intraday
   bars of at most one hour, aligned with the configured session start.
   Daily/weekly bars are unsupported.
@@ -24,6 +24,22 @@ catalog; the agentic hypothesis allowlist is unchanged.
   the existing bracket exits, opposite entry signals, and dataset-end close.
   Without brackets, positions can remain open overnight. VWAP is **not** an
   automatic take-profit exit. No additional exit mode was added to the kernel.
+
+## Known timestamp issue
+
+The [Databento writer](../backend/fetch_databento.py) saves New York local times
+without a timezone. The [frame normalizer](../backend/services/data_loader.py)
+leaves them unchanged, and these [strategies](../backend/services/session_strategies.py)
+read them as UTC. On that path the session shifts by four or five hours.
+
+Reproduced with synthetic one-minute bars starting at 09:30 New York on January
+3 and July 5, 2023. With timezone-free New York times, 0 of 17 bars qualified
+for session entry. With the equivalent UTC times, all 17 qualified and one
+breakout fired.
+
+This shows how the error can happen. It does not show which saved runs are
+affected. Check the [database migration](../backend/db/migrate_parquet_to_pg.py)
+separately. The fix is next on the [roadmap](../ROADMAP.md).
 
 ## ORB (`orb`)
 

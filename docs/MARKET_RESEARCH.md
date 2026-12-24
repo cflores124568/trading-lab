@@ -13,8 +13,14 @@ the session. It cannot be repaired by borrowing a later price.
 
 For each timeframe, the classifier compares two adjacent windows of highs
 and lows. It checks directional movement against EMA and VWAP, and retains
-the bounds and reason behind each label. The [implementation notes](PHASE_5_ROADMAP.md#mnq-market-structure)
-specify the windows, warm-up and treatment of conflicting evidence.
+the bounds and reason behind each label. The [AI trader guide](AI_TRADER.md#what-the-model-sees)
+lists each label and its rule.
+
+The [optional context](../backend/agent_context.py) adds overnight extremes,
+previous-session levels, daily history including today so far, and 30-minute
+bars. [Scheduled events](../backend/agent_events.py) cover a limited date range.
+Resolve the [session timing issue](SESSION_STRATEGIES.md#known-timestamp-issue)
+before comparing replay and backtest entries.
 
 ## Proposed experiments
 

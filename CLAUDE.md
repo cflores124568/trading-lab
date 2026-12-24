@@ -1,5 +1,10 @@
 # Claude Working Notes
 
+Start with the [README](README.md) and [roadmap](ROADMAP.md). Update the roadmap
+when a feature's status changes, and use plain feature names, not phase numbers.
+If present, `docs/HANDOFF.local.md` tracks detailed work and private experiments.
+Keep local runs and private research out of Git.
+
 Trading Lab is split across a SolidJS frontend, a FastAPI/Python backend, and a
 small C++ backtest kernel. Keep those boundaries in mind and only reach across
 them when the change really needs it.

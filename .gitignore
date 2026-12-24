@@ -23,13 +23,19 @@ node_modules/
 # Local Codex/style notes
 docs/*
 !docs/adr/
+!docs/images/
+!docs/AI_TRADER.md
+!docs/ALPHA_LAB.md
 !docs/CPP_KERNEL.md
+!docs/MARKET_RESEARCH.md
 !docs/MCP.md
 !docs/DEPLOYMENT.md
 !docs/openapi.json
+!docs/PAPER_RUNNER.md
 !docs/PAPER_TRADING_GUIDE.md
 !docs/PROP_FIRM_RULES.md
 !docs/SESSION_STRATEGIES.md
+!docs/WORKER_RECOVERY.md
 docs/style.local.md
 docs/*.local.md
 
