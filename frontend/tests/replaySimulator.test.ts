@@ -4,13 +4,15 @@ import assert from "node:assert/strict";
 import {
   clampReplayIndex,
   findJumpTarget,
+  getCandleTime,
   getReplayIndexFromProgress,
   getReplayProgress,
+  getTradeEntryIndices,
   sanitizeReplayMetrics,
   simulateReplaySession,
   type ReplayAction,
 } from "../src/services/replaySimulator.ts";
-import type { Candle, PropFirmRules } from "../src/services/api.ts";
+import type { Candle, PropFirmRules, Trade } from "../src/services/api.ts";
 import { buildReplayExecutionAnalytics } from "../src/services/executionAnalytics.ts";
 import { getMffuDrawdown } from "../src/services/mffuDrawdown.ts";
 import { mffuContractLimit } from "../src/services/mffuContracts.ts";
@@ -155,6 +157,24 @@ test("trade jump targets resolve nearest next and previous indices", () => {
   assert.equal(findJumpTarget(4, targets, "next"), 10);
   assert.equal(findJumpTarget(18, targets, "prev"), 10);
   assert.equal(findJumpTarget(30, targets, "next"), null);
+});
+
+test("backend trade times land on their candle in any browser timezone", () => {
+  const original = process.env.TZ;
+  const candles = [0, 60, 120].map((offset) => ({
+    time: Date.UTC(2023, 0, 3, 14, 30) / 1000 + offset, open: 1, high: 1, low: 1, close: 1, volume: 1,
+  })) as Candle[];
+  const trades = [{ entry_time: "2023-01-03T14:31:00+00:00" }] as Trade[];
+  try {
+    for (const zone of ["UTC", "America/Los_Angeles", "Asia/Tokyo"]) {
+      process.env.TZ = zone;
+      assert.deepEqual(getTradeEntryIndices(candles, trades), [1]);
+      assert.equal(Date.parse(getCandleTime(candles[1])), Date.parse(trades[0].entry_time));
+    }
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
 });
 
 test("manual replay session closes and reverses positions correctly", () => {
