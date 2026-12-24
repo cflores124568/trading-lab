@@ -83,23 +83,26 @@ To try the decision replay with only Python 3.10+:
 python3 backend/agent_gym.py --play
 ```
 
-For the full app you need Python 3.12+, Node.js 22 and Docker. Start the database from the repository root:
+For the full app you need Python 3.12+, Node.js 22 and Docker. Run each block from the repository root. Install the backend first, because the next step uses it to import data:
+
+```bash
+cd backend
+python3 -m venv venv
+./venv/bin/pip install -r requirements.txt
+```
+
+Start the database:
 
 ```bash
 npm run bootstrap
 ```
 
-This creates `backend/.env` if needed, starts TimescaleDB and imports any parquet files in `backend/data/futures_1m`. Then run the backend:
+This creates `backend/.env` if needed, starts TimescaleDB and imports any parquet files in `backend/data/futures_1m`. It does not start the app. Run the backend and frontend in separate terminals:
 
 ```bash
 cd backend
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-uvicorn main:app --reload
+./venv/bin/uvicorn main:app --reload
 ```
-
-And the frontend, in a second terminal:
 
 ```bash
 cd frontend
@@ -109,15 +112,23 @@ npm run dev
 
 Open `http://localhost:3000`. API docs are at `http://localhost:8000/docs`.
 
+Paper sessions and Alpha Lab searches stay queued until their workers run. Start the [paper worker](docs/PAPER_TRADING_GUIDE.md#quick-start) or the [research worker](docs/ALPHA_LAB.md#unattended-search) when you need them.
+
 ### Market data
 
-The app supports NQ, MNQ, ES, MES, GC and MGC. Historical data comes from Databento and costs money, so check the price first:
+The app supports NQ, MNQ, ES, MES, GC and MGC. Historical data comes from Databento and costs money. Check the price first:
 
 ```bash
 cd backend
-python fetch_databento.py --update --check-cost
-python fetch_databento.py --update
-python db/migrate_parquet_to_pg.py
+./venv/bin/python fetch_databento.py --update --check-cost
+```
+
+**The next command can charge your Databento account.** Run it only if you accept that price, then import the data:
+
+```bash
+cd backend
+./venv/bin/python fetch_databento.py --update
+./venv/bin/python db/migrate_parquet_to_pg.py
 ```
 
 ## Documentation

@@ -117,12 +117,32 @@ Each run saves `log.jsonl` and `summary.json` in a new folder under
 `backend/practice_runs/`. [Tests](../backend/test_agent_day.py) cover fills, costs,
 blocked trades, safe stops and changes to future prices.
 
+## Before any live model run
+
+The commands above are offline. Everything below that calls Claude or Codex uses
+a real subscription. These rules apply to every live run, including future
+adapters:
+
+- Spend nothing by default. Paid access needs explicit authorization first.
+- Set a request cap before an automated run.
+- Stop when billing is uncertain or the allowance runs out.
+- Never fall back to paid access.
+
+The tools enforce only part of this:
+
+| | Enforced by the code | Left to you |
+| --- | --- | --- |
+| **Spending** | API keys in your environment are not passed on. Claude runs only on a Claude Pro login, and Codex only on a ChatGPT login. | Turn off paid extra usage in your account before each run. The code cannot see billing. `--confirm-credits-off` only takes your word for it. The Codex check does not ask. |
+| **Requests** | Each connection check sends one question. The multi-day runner sends at most 25 a day. | Choose `--days`. It limits one run to 25 questions for each day. Restarting an unfinished day uses new questions. |
+| **Stopping** | A recognized usage limit stops the run. So do two failed days in a row. Nothing retries a question or switches provider. | Stop the run yourself if you are unsure about billing. Cost is never reported. |
+
 ## Compare many days with Claude
 
 The [multi-day runner](../backend/agent_days.py) sends the same views to Claude
 through a Claude Pro login, then scores a trend rule, buy-and-hold and
 sell-and-hold on the same days with the same costs. The rules use no stops.
-Results are also split into days that closed above or below their open. Turn off paid extra usage first.
+Results are also split into days that closed above or below their open.
+[Turn off paid extra usage](#before-any-live-model-run) first.
 
 ```bash
 caffeinate -i backend/venv/bin/python backend/agent_days.py --days 5 --confirm-credits-off
@@ -156,16 +176,14 @@ run offline.
 ## Model connections
 
 [Claude](../backend/claude_provider.py) and [Codex](../backend/codex_provider.py)
-connect through their command-line tools and a subscription login. Inherited API
-keys are dropped. Each has a one-question connection check that uses some of
-your allowance:
+connect through their command-line tools and a subscription login. Each has a
+one-question connection check that uses some of your allowance. The
+[spending rules](#before-any-live-model-run) apply:
 
 ```bash
 backend/venv/bin/python backend/claude_provider.py --confirm-credits-off --model sonnet
 backend/venv/bin/python backend/codex_provider.py --allow-probe
 ```
-
-A login check cannot verify billing, so turn off paid extra usage first.
 
 Every model uses the same [interface](../backend/agent_provider.py). Replies are
 untrusted and cannot place trades directly. New adapters should keep
