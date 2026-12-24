@@ -41,6 +41,9 @@ SYMBOL_MAP: dict[str, str] = {
 # Databento stores prices as fixed-point int64 scaled by 1e9
 PRICE_SCALE = 1e9
 
+# fetch_databento.py saves bar times as New York wall time without a timezone
+ARCHIVE_TIMEZONE = "America/New_York"
+
 
 #  Helpers 
 def get_connection():
@@ -91,9 +94,10 @@ def load_parquet(path: Path, symbol: str) -> pd.DataFrame:
 
     df["symbol"] = symbol
 
-    # Drop timezone info (TimescaleDB stores as naive UTC)
-    if df["ts"].dt.tz is not None:
-        df["ts"] = df["ts"].dt.tz_convert("UTC").dt.tz_localize(None)
+    # Keep the UTC offset so the insert never depends on the database timezone
+    if df["ts"].dt.tz is None:
+        df["ts"] = df["ts"].dt.tz_localize(ARCHIVE_TIMEZONE)
+    df["ts"] = df["ts"].dt.tz_convert("UTC")
 
     # Keep only columns the table expects
     keep = ["ts", "symbol", "open", "high", "low", "close", "volume"]
@@ -111,11 +115,39 @@ def get_existing_max_ts(conn) -> dict[str, pd.Timestamp]:
     cur = conn.cursor()
     cur.execute("SELECT symbol, max(ts) FROM ohlcv_1m GROUP BY symbol")
     result = {
-        row[0]: pd.Timestamp(row[1]).tz_localize(None) if row[1] is not None else None
+        row[0]: pd.Timestamp(row[1]).tz_convert("UTC") if row[1] is not None else None
         for row in cur.fetchall()
     }
     cur.close()
     return result
+
+
+def stored_with_old_clock(conn, df: pd.DataFrame, symbol: str) -> bool:
+    """Tell whether stored bars carry New York times labeled as UTC.
+
+    Earlier versions of this script imported them that way. Match the newest
+    stored bars to the archive under both readings and see which one fits.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT ts, close, volume FROM ohlcv_1m WHERE symbol = %s ORDER BY ts DESC LIMIT 500",
+            (symbol,),
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return False
+
+    stored = pd.DataFrame(rows, columns=["ts", "close", "volume"])
+    stored["ts"] = pd.to_datetime(stored["ts"], utc=True)
+    relabeled = stored.copy()
+    # Correct UTC times can land in a skipped or repeated New York hour.
+    relabeled["ts"] = (
+        stored["ts"].dt.tz_localize(None)
+        .dt.tz_localize(ARCHIVE_TIMEZONE, ambiguous="NaT", nonexistent="NaT")
+        .dt.tz_convert("UTC")
+    )
+    keys = ["ts", "close", "volume"]
+    return len(relabeled.dropna().merge(df[keys], on=keys)) > len(stored.merge(df[keys], on=keys))
 
 
 def copy_to_db(conn, df: pd.DataFrame, symbol: str, replace: bool) -> int:
@@ -230,6 +262,7 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     existing_max_ts = get_existing_max_ts(conn)
 
     total_inserted = 0
+    refused: list[str] = []
 
     for path, symbol in targets:
         print(f"[{symbol}] Loading {path.name} …")
@@ -242,6 +275,11 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
         end_dt = df["ts"].max().strftime("%Y-%m-%d")
 
         print(f" {len(df):>10,} bars | {start_dt} → {end_dt} | {size_mb:.1f} MB | loaded in {elapsed_load:.1f}s")
+
+        if not replace and stored_with_old_clock(conn, df, symbol):
+            print(f" Skipped: stored {symbol} bars use the old clock, so new bars would not line up")
+            refused.append(symbol)
+            continue
 
         delta_df = df
         latest_ts = existing_max_ts.get(symbol)
@@ -279,6 +317,13 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     if not dry_run:
         print(f" Total rows inserted: {total_inserted:,}")
     print()
+
+    if refused:
+        names = " ".join(refused)
+        sys.exit(
+            f"ERROR: {names} was imported with New York times labeled as UTC. Nothing was changed for it.\n"
+            f"Back up the database, then re-import with: python db/migrate_parquet_to_pg.py --replace --symbols {names}"
+        )
 
 
 def parse_args():

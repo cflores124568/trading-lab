@@ -89,7 +89,8 @@ def get_last_stored_ts_parquet(symbol: str) -> str | None:
     if df.empty:
         return None
 
-    return _format_resume_ts(pd.to_datetime(df["ts_event"]).max())
+    # The archive holds New York wall time. Databento reads the start as UTC.
+    return _format_resume_ts(pd.to_datetime(df["ts_event"]).max().tz_localize("America/New_York"))
 
 
 def get_last_stored_ts_db(symbol: str) -> str | None:

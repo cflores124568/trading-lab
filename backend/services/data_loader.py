@@ -130,6 +130,18 @@ def _persist_dataset_info(info: dict, locator: dict | None = None) -> None:
         raise RuntimeError(f"Dataset registry save failed: {exc}") from exc
 
 #Internal helpers
+def _archive_times(values: pd.Series) -> pd.Series:
+    """Give archive bar times their timezone.
+
+    fetch_databento.py saves New York wall time without one, while the rest of
+    the app reads a missing timezone as UTC.
+    """
+    ts = pd.to_datetime(values)
+    if ts.dt.tz is None:
+        ts = ts.dt.tz_localize("America/New_York")
+    return ts.dt.tz_convert("UTC")
+
+
 def _extract_arrays(df: pd.DataFrame) -> dict:
     """Pull OHLCV columns out as contiguous float64 numpy arrays.
  
@@ -190,7 +202,7 @@ def _normalise_loaded_frame(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
 
     if "ts_event" in df.columns:
-        df["ts_event"] = pd.to_datetime(df["ts_event"])
+        df["ts_event"] = _archive_times(df["ts_event"])
         df.set_index("ts_event", inplace=True)
         df.index.name = "date"
     elif "date" in df.columns:
@@ -420,7 +432,7 @@ def list_parquet_symbols() -> list[dict]:
         try:
             # Read only the timestamp column to get range without loading all data
             meta_df = pd.read_parquet(path, columns=["ts_event"])
-            ts = pd.to_datetime(meta_df["ts_event"])
+            ts = _archive_times(meta_df["ts_event"])
             results.append({
                 "symbol_key": symbol_key,
                 "symbol": label,
