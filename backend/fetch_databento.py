@@ -11,8 +11,8 @@
 #       python fetch_databento.py --start 2024-01-01
 
 # Incremental update picks up from the last stored bar automatically.
-# It prefers the DB timestamp (source of truth), falls back to parquet,
-# then falls back to the configured default start:
+# It reads the parquet archive first, because that is the file it adds to. With no
+# archive it uses the DB, but only if the import has verified the stored bar times:
 #       python fetch_databento.py --update
 
 # Pull a specific date range:
@@ -39,6 +39,8 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
+from bar_times import archive_times, stored_range, times_verified
+
 load_dotenv(Path(__file__).with_name(".env"))
 load_dotenv()
 
@@ -54,6 +56,10 @@ DEFAULT_SYMBOLS = ["NQ.c.0", "MNQ.c.0", "ES.c.0", "MES.c.0", "GC.c.0", "MGC.c.0"
 DATA_DIR = Path(__file__).parent / "data" / "futures_1m"
 COST_CAP_USD = 40.0  #abort if a single fetch costs more than this... 
 FALLBACK_START = "2024-01-01T00:00:00"
+
+class UnverifiedBarTimes(RuntimeError):
+    """The database has bars, but nothing proves what time they happened."""
+
 
 #Helpers
 def parquet_path(symbol: str) -> Path:
@@ -89,8 +95,7 @@ def get_last_stored_ts_parquet(symbol: str) -> str | None:
     if df.empty:
         return None
 
-    # The archive holds New York wall time. Databento reads the start as UTC.
-    return _format_resume_ts(pd.to_datetime(df["ts_event"]).max().tz_localize("America/New_York"))
+    return _format_resume_ts(archive_times(df).max())
 
 
 def get_last_stored_ts_db(symbol: str) -> str | None:
@@ -110,38 +115,45 @@ def get_last_stored_ts_db(symbol: str) -> str | None:
     try:
         with psycopg2.connect(db_url) as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT max(ts) FROM ohlcv_1m WHERE symbol = %s",
-                    (db_symbol(symbol),),
-                )
-                row = cur.fetchone()
+                stored = stored_range(cur, db_symbol(symbol))
+                verified = times_verified(cur, db_symbol(symbol), stored)
     except Exception as exc:
         raise RuntimeError(f"Unable to query TimescaleDB sync state: {exc}") from exc
 
-    if not row or row[0] is None:
+    bars, _, last = stored
+    if not bars:
         return None
-
-    return _format_resume_ts(row[0])
+    if not verified:
+        raise UnverifiedBarTimes(
+            f"The database has {bars:,} {db_symbol(symbol)} bars with unverified times, so resuming "
+            "from them could pay for the same data twice or leave a gap. Pass --start to choose a date. "
+            "See docs/SESSION_STRATEGIES.md#stored-bar-times."
+        )
+    return _format_resume_ts(last)
 
 
 def resolve_incremental_start(symbol: str, state_source: str) -> tuple[str, str]:
-    """Resolve the next fetch timestamp using DB-first sync state."""
-    if state_source in ("auto", "db"):
-        try:
-            db_ts = get_last_stored_ts_db(symbol)
-        except RuntimeError as exc:
-            if state_source == "db":
-                print(f"ERROR: {exc}")
-                sys.exit(1)
-            print(f"WARN: {exc} Falling back to parquet state for {symbol}.")
-        else:
-            if db_ts is not None:
-                return db_ts, "db"
+    """Resolve the next fetch timestamp, archive first.
 
+    New bars are appended to the archive, so resuming from anywhere else can
+    leave a hole in it.
+    """
     if state_source in ("auto", "parquet"):
         parquet_ts = get_last_stored_ts_parquet(symbol)
         if parquet_ts is not None:
             return parquet_ts, "parquet"
+
+    if state_source in ("auto", "db"):
+        try:
+            db_ts = get_last_stored_ts_db(symbol)
+        except RuntimeError as exc:
+            if state_source == "db" or isinstance(exc, UnverifiedBarTimes):
+                print(f"ERROR: {exc}")
+                sys.exit(1)
+            print(f"WARN: {exc} Using the default start for {symbol}.")
+        else:
+            if db_ts is not None:
+                return db_ts, "db"
 
     return FALLBACK_START, "fallback"
 
@@ -354,8 +366,8 @@ def parse_args():
         default="auto",
         help=(
             "Where incremental update mode reads the last synced timestamp from. "
-            "'auto' prefers TimescaleDB, then parquet, then FALLBACK_START. "
-            "'db' enforces DB-only. 'parquet' keeps the old local-archive behavior."
+            "'auto' prefers parquet, then TimescaleDB, then FALLBACK_START. "
+            "'db' enforces DB-only and needs verified bar times. 'parquet' ignores the DB."
         ),
     )
     p.add_argument(

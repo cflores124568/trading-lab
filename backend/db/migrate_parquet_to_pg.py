@@ -6,10 +6,14 @@ One-time script to migrate all Databento 1-minute parquet files into my new
 ohlcv_1m TimescaleDB hypertable.
 
 Uses COPY (via psycopg2 copy_expert) so it’s fast even with 11M+ rows.
-Each symbol is handled independently such that one failure won’t kill the whole run.
+All symbols are saved together, so a failure leaves the database as it was.
 
-Run with --dry-run first to see what it would do. Use --replace if you re-fetched
-a symbol and want to wipe the old data before inserting the new.
+Before adding bars it checks that the ones already stored happened when the
+archive says they did. Bars it can't account for are never added to or deleted.
+
+Run with --dry-run first to see what it would do without writing anything.
+--replace deletes a symbol's bars before inserting. Read
+docs/SESSION_STRATEGIES.md#stored-bar-times and back up before using it.
 """
 
 import argparse
@@ -17,11 +21,15 @@ import io
 import os
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from bar_times import ARCHIVE_TIMEZONE, archive_times, stored_range, times_verified
 
 load_dotenv()
 
@@ -41,8 +49,10 @@ SYMBOL_MAP: dict[str, str] = {
 # Databento stores prices as fixed-point int64 scaled by 1e9
 PRICE_SCALE = 1e9
 
-# fetch_databento.py saves bar times as New York wall time without a timezone
-ARCHIVE_TIMEZONE = "America/New_York"
+VALUE_COLUMNS = ["open", "high", "low", "close", "volume"]
+
+# One cash session. Fewer matches could be a coincidence.
+MIN_SHIFTED_BARS = 390
 
 
 #  Helpers 
@@ -73,13 +83,7 @@ def load_parquet(path: Path, symbol: str) -> pd.DataFrame:
     """
     df = pd.read_parquet(path)
 
-    # Timestamp column; Databento usually uses ts_event
-    if "ts_event" in df.columns:
-        df["ts"] = pd.to_datetime(df["ts_event"])
-    elif "date" in df.columns:
-        df["ts"] = pd.to_datetime(df["date"])
-    else:
-        df["ts"] = pd.to_datetime(df.index)
+    df["ts"] = archive_times(df)
 
     # Scale prices from fixed-point int64 to real dollars
     price_cols = ["open", "high", "low", "close"]
@@ -94,60 +98,100 @@ def load_parquet(path: Path, symbol: str) -> pd.DataFrame:
 
     df["symbol"] = symbol
 
-    # Keep the UTC offset so the insert never depends on the database timezone
-    if df["ts"].dt.tz is None:
-        df["ts"] = df["ts"].dt.tz_localize(ARCHIVE_TIMEZONE)
-    df["ts"] = df["ts"].dt.tz_convert("UTC")
-
     # Keep only columns the table expects
     keep = ["ts", "symbol", "open", "high", "low", "close", "volume"]
     df = df[[c for c in keep if c in df.columns]].copy()
 
     df.dropna(subset=["open", "high", "low", "close", "volume"], inplace=True)
+    df.drop_duplicates(subset=["ts"], keep="last", inplace=True)
     df.sort_values("ts", inplace=True)
     df.reset_index(drop=True, inplace=True)
 
     return df
 
 
-def get_existing_max_ts(conn) -> dict[str, pd.Timestamp]:
-    """Return the latest stored timestamp for each symbol currently in the DB."""
-    cur = conn.cursor()
-    cur.execute("SELECT symbol, max(ts) FROM ohlcv_1m GROUP BY symbol")
-    result = {
-        row[0]: pd.Timestamp(row[1]).tz_convert("UTC") if row[1] is not None else None
-        for row in cur.fetchall()
-    }
-    cur.close()
-    return result
+@dataclass(frozen=True)
+class StoredBars:
+    """What the archive can prove about a symbol's stored bars."""
+
+    state: str  # empty, utc, shifted, mixed or unknown
+    evidence: str
+    replaceable: bool  # the archive holds every stored bar, so none would be lost
 
 
-def stored_with_old_clock(conn, df: pd.DataFrame, symbol: str) -> bool:
-    """Tell whether stored bars carry New York times labeled as UTC.
-
-    Earlier versions of this script imported them that way. Match the newest
-    stored bars to the archive under both readings and see which one fits.
-    """
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT ts, close, volume FROM ohlcv_1m WHERE symbol = %s ORDER BY ts DESC LIMIT 500",
-            (symbol,),
-        )
-        rows = cur.fetchall()
-    if not rows:
-        return False
-
-    stored = pd.DataFrame(rows, columns=["ts", "close", "volume"])
-    stored["ts"] = pd.to_datetime(stored["ts"], utc=True)
-    relabeled = stored.copy()
-    # Correct UTC times can land in a skipped or repeated New York hour.
-    relabeled["ts"] = (
-        stored["ts"].dt.tz_localize(None)
-        .dt.tz_localize(ARCHIVE_TIMEZONE, ambiguous="NaT", nonexistent="NaT")
-        .dt.tz_convert("UTC")
+def read_stored_bars(cur, symbol: str) -> pd.DataFrame:
+    """Read a symbol's bars, indexed by UTC time. COPY keeps millions of rows cheap."""
+    buf = io.BytesIO()
+    query = cur.mogrify(
+        "COPY (SELECT (extract(epoch FROM ts) * 1000000)::bigint AS ts, open, high, low, close, volume"
+        " FROM ohlcv_1m WHERE symbol = %s) TO STDOUT WITH (FORMAT csv, HEADER)",
+        (symbol,),
     )
-    keys = ["ts", "close", "volume"]
-    return len(relabeled.dropna().merge(df[keys], on=keys)) > len(stored.merge(df[keys], on=keys))
+    cur.copy_expert(query.decode(), buf)
+    buf.seek(0)
+    stored = pd.read_csv(buf, float_precision="round_trip")
+    stored["ts"] = pd.to_datetime(stored["ts"], unit="us", utc=True).dt.as_unit("ns")
+    return stored.set_index("ts")
+
+
+def check_stored_bars(stored: pd.DataFrame, archive: pd.DataFrame) -> StoredBars:
+    """Compare every stored bar with the archive under two readings of its time.
+
+    Earlier versions of this script wrote New York times without an offset, so
+    the database timezone of the day decided what they became. Usually that was
+    UTC, which left bars four or five hours early. Anything else is unknown.
+    """
+    if stored.empty:
+        return StoredBars("empty", "no stored bars", True)
+
+    archive = archive.set_index("ts")[VALUE_COLUMNS]
+    values = stored[VALUE_COLUMNS].to_numpy()
+    as_utc = stored.index
+    # Correct UTC times can land in a skipped or repeated New York hour.
+    as_new_york = (
+        as_utc.tz_localize(None)
+        .tz_localize(ARCHIVE_TIMEZONE, ambiguous="NaT", nonexistent="NaT")
+        .tz_convert("UTC")
+    )
+    utc = (archive.reindex(as_utc).to_numpy() == values).all(axis=1)
+    shifted = (archive.reindex(as_new_york).to_numpy() == values).all(axis=1)
+    in_range = (archive.index >= as_utc.min()) & (archive.index <= as_utc.max())
+    missing = int(in_range.sum() - as_utc.isin(archive.index).sum())
+
+    if utc.all() and not shifted.all() and not missing:
+        state = "utc"
+    elif shifted.all() and not utc.all() and len(stored) >= MIN_SHIFTED_BARS:
+        state = "shifted"
+    elif (utc | shifted).all() and not utc.all() and not shifted.all():
+        state = "mixed"
+    else:
+        state = "unknown"
+
+    evidence = (
+        f"{len(stored):,} stored bars: {int(utc.sum()):,} match the archive at the right time, "
+        f"{int(shifted.sum()):,} match 4-5 hours early, {int((~(utc | shifted)).sum()):,} match neither, "
+        f"{missing:,} archive bars missing in between"
+    )
+    replaceable = (
+        state != "unknown"
+        or bool(as_utc.isin(archive.index).all())
+        or bool(as_new_york.isin(archive.index).all())
+    )
+    return StoredBars(state, evidence, replaceable)
+
+
+def record_verified(cur, symbol: str) -> None:
+    """Remember that every stored bar for this symbol has a correct UTC time."""
+    cur.execute(
+        """
+        INSERT INTO bar_time_checks (symbol, bars, first_ts, last_ts)
+        SELECT symbol, count(*), min(ts), max(ts) FROM ohlcv_1m WHERE symbol = %s GROUP BY symbol
+        ON CONFLICT (symbol) DO UPDATE SET
+            bars = EXCLUDED.bars, first_ts = EXCLUDED.first_ts,
+            last_ts = EXCLUDED.last_ts, checked_at = now()
+        """,
+        (symbol,),
+    )
 
 
 def copy_to_db(conn, df: pd.DataFrame, symbol: str, replace: bool) -> int:
@@ -156,6 +200,7 @@ def copy_to_db(conn, df: pd.DataFrame, symbol: str, replace: bool) -> int:
     If replace=True, deletes existing rows for this symbol first.
     Otherwise, rows are merged with ON CONFLICT so reruns stay idempotent.
     Returns the number of rows inserted or updated by the merge query.
+    The caller commits.
     """
     cur = conn.cursor()
 
@@ -207,25 +252,21 @@ def copy_to_db(conn, df: pd.DataFrame, symbol: str, replace: bool) -> int:
     )
 
     rows = cur.rowcount
-    conn.commit()
+    cur.execute("DROP TABLE staging_ohlcv_1m")
     cur.close()
     return rows
 
 
-def get_existing_counts(conn) -> dict[str, int]:
-    """Return {symbol: row_count} for everything currently in the ohlcv_1m table."""
-    cur = conn.cursor()
-    cur.execute("SELECT symbol, count(*) FROM ohlcv_1m GROUP BY symbol")
-    result = {row[0]: row[1] for row in cur.fetchall()}
-    cur.close()
-    return result
- 
 def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> None:
     """Run the full parquet → TimescaleDB migration.
 
-    Processes each symbol independently. On reruns it imports only the new tail
-    of each parquet file unless --replace is used.
+    On reruns it imports only the new tail of each parquet file unless --replace
+    is used. Everything happens in one transaction: if any symbol is unsafe or
+    fails, no symbol changes.
     """
+    if replace and not symbols_filter:
+        sys.exit("ERROR: --replace deletes stored bars. Name the symbols with --symbols.")
+
     if not PARQUET_DIR.exists():
         print(f"ERROR: Parquet directory not found: {PARQUET_DIR}")
         sys.exit(1)
@@ -258,8 +299,40 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
     print(f"──────────────────────────────────────────────────────────────────\n")
 
     conn = get_connection()
-    existing = get_existing_counts(conn)
-    existing_max_ts = get_existing_max_ts(conn)
+    try:
+        total_inserted = import_symbols(conn, targets, dry_run, replace)
+    except BaseException:
+        conn.close()
+        print("\n Stopped. No bars were changed.")
+        raise
+    conn.commit()
+    conn.close()
+
+    print(f"\n── Done ──────────────────────────────────────────────────────────")
+    if not dry_run:
+        print(f" Total rows inserted: {total_inserted:,}")
+    print()
+
+
+def import_symbols(conn, targets: list[tuple[Path, str]], dry_run: bool, replace: bool) -> int:
+    """Check and load every symbol inside the caller's transaction."""
+    cur = conn.cursor()
+    if dry_run:
+        conn.set_session(isolation_level="REPEATABLE READ", readonly=True)
+    else:
+        # Block other writers so the bars checked are the bars added to. Reads continue.
+        cur.execute("LOCK TABLE ohlcv_1m IN SHARE ROW EXCLUSIVE MODE")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS bar_time_checks (
+                symbol TEXT PRIMARY KEY,
+                bars BIGINT NOT NULL,
+                first_ts TIMESTAMPTZ NOT NULL,
+                last_ts TIMESTAMPTZ NOT NULL,
+                checked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
 
     total_inserted = 0
     refused: list[str] = []
@@ -276,54 +349,56 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool) -> N
 
         print(f" {len(df):>10,} bars | {start_dt} → {end_dt} | {size_mb:.1f} MB | loaded in {elapsed_load:.1f}s")
 
-        if not replace and stored_with_old_clock(conn, df, symbol):
-            print(f" Skipped: stored {symbol} bars use the old clock, so new bars would not line up")
-            refused.append(symbol)
-            continue
+        stored = stored_range(cur, symbol)
+        # Replacing always needs the full comparison: it shows whether the archive has every bar.
+        if not replace and times_verified(cur, symbol, stored):
+            print(" Stored bar times were verified by an earlier import")
+        else:
+            check = check_stored_bars(read_stored_bars(cur, symbol), df)
+            print(f" Stored bar times: {check.state} ({check.evidence})")
+            if not (check.replaceable if replace else check.state in ("empty", "utc")):
+                refused.append(f"{symbol} ({check.state})")
+
+        if refused:
+            continue  # nothing will be saved, but still report on the other symbols
 
         delta_df = df
-        latest_ts = existing_max_ts.get(symbol)
-        if latest_ts is not None and not replace:
+        if stored[0] and not replace:
             # Include the latest known timestamp so ON CONFLICT can refresh it if
             # Databento ever re-emits the final stored bar with corrected values.
-            delta_df = df[df["ts"] >= latest_ts].copy()
+            delta_df = df[df["ts"] >= stored[2]].copy()
             if delta_df.empty:
-                print(f" {existing[symbol]:,} rows already in DB — no newer bars found")
-                continue
-            delta_start = delta_df["ts"].min().strftime("%Y-%m-%d %H:%M")
-            delta_end = delta_df["ts"].max().strftime("%Y-%m-%d %H:%M")
-            print(f" Preparing incremental load: {len(delta_df):,} candidate bars from {delta_start} → {delta_end}")
+                print(f" {stored[0]:,} rows already in DB — no newer bars found")
+            else:
+                delta_start = delta_df["ts"].min().strftime("%Y-%m-%d %H:%M")
+                delta_end = delta_df["ts"].max().strftime("%Y-%m-%d %H:%M")
+                print(f" Preparing incremental load: {len(delta_df):,} candidate bars from {delta_start} → {delta_end}")
 
         if dry_run:
             if replace:
-                print(f" [DRY RUN] Would replace with {len(df):,} rows")
+                print(f" [DRY RUN] Would replace {stored[0]:,} rows with {len(df):,} rows")
             else:
                 print(f" [DRY RUN] Would merge {len(delta_df):,} rows")
             continue
 
-        print(f" Inserting via COPY …", end="", flush=True)
-        t1 = time.perf_counter()
-        inserted = copy_to_db(conn, delta_df, symbol, replace=replace)
-        elapsed_insert = time.perf_counter() - t1
-        rate = inserted / elapsed_insert if elapsed_insert > 0 else 0
-        print(f" {inserted:,} rows merged in {elapsed_insert:.1f}s ({rate:,.0f} rows/s)")
-
-        total_inserted += inserted
-
-    if conn:
-        conn.close()
-
-    print(f"\n── Done ──────────────────────────────────────────────────────────")
-    if not dry_run:
-        print(f" Total rows inserted: {total_inserted:,}")
-    print()
+        if not delta_df.empty:
+            print(f" Inserting via COPY …", end="", flush=True)
+            t1 = time.perf_counter()
+            inserted = copy_to_db(conn, delta_df, symbol, replace=replace)
+            elapsed_insert = time.perf_counter() - t1
+            rate = inserted / elapsed_insert if elapsed_insert > 0 else 0
+            print(f" {inserted:,} rows merged in {elapsed_insert:.1f}s ({rate:,.0f} rows/s)")
+            total_inserted += inserted
+        record_verified(cur, symbol)
 
     if refused:
-        names = " ".join(refused)
-        sys.exit(
-            f"ERROR: {names} was imported with New York times labeled as UTC. Nothing was changed for it.\n"
-            f"Back up the database, then re-import with: python db/migrate_parquet_to_pg.py --replace --symbols {names}"
+        reason = (
+            "The archive does not hold every stored bar, so replacing would lose data"
+            if replace
+            else "Could not confirm when the stored bars happened, so adding to them is unsafe"
         )
+        sys.exit(f"ERROR: {reason}: {', '.join(refused)}.\nSee docs/SESSION_STRATEGIES.md#stored-bar-times.")
+    return total_inserted
 
 
 def parse_args():
@@ -333,7 +408,7 @@ def parse_args():
     p.add_argument("--dry-run", action="store_true",
                    help="Print what would happen without touching the DB.")
     p.add_argument("--replace", action="store_true",
-                   help="Delete existing rows for a symbol before inserting.")
+                   help="Delete a symbol's rows before inserting. Needs --symbols.")
     return p.parse_args()
 
 

@@ -31,6 +31,16 @@ SELECT create_hypertable(
 CREATE UNIQUE INDEX IF NOT EXISTS ohlcv_1m_symbol_ts_idx
     ON ohlcv_1m (symbol, ts DESC);
 
+-- Symbols whose bar times the import has checked. A row counts only while it
+-- still matches the stored bars. The import also creates this on older databases.
+CREATE TABLE IF NOT EXISTS bar_time_checks (
+    symbol      TEXT            PRIMARY KEY,
+    bars        BIGINT          NOT NULL,
+    first_ts    TIMESTAMPTZ     NOT NULL,
+    last_ts     TIMESTAMPTZ     NOT NULL,
+    checked_at  TIMESTAMPTZ     NOT NULL DEFAULT now()
+);
+
 -- ── Continuous aggregate (optional but useful) 
 -- Pre-materialised 1-hour bars refreshed automatically.
 -- The 5-min and 15-min views are computed on the fly from 1m data via

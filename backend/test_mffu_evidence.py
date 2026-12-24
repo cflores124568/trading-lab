@@ -116,12 +116,13 @@ class MffuEvidenceTests(unittest.TestCase):
         finally:
             time.tzset()
 
-    def test_aware_input_is_converted_to_utc_before_timezone_is_removed(self):
+    def test_aware_input_is_converted_to_utc(self):
         frame = pd.DataFrame({"ts_event": [pd.Timestamp("2026-01-05T16:09:00", tz="America/New_York")],
                               "open": [1_000_000_000], "high": [1_000_000_000],
                               "low": [1_000_000_000], "close": [1_000_000_000], "volume": [1]})
         result = _normalise_loaded_frame(frame)
-        self.assertEqual(result.index[0], pd.Timestamp("2026-01-05T21:09:00"))
+        self.assertEqual(result.index[0], pd.Timestamp("2026-01-05T21:09:00Z"))
+        self.assertEqual(str(result.index.tz), "UTC")
 
 
 if __name__ == "__main__":

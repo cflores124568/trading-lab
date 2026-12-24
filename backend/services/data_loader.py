@@ -8,6 +8,8 @@ import pandas as pd
 import yfinance as yf
 from fastapi import HTTPException
 
+from bar_times import archive_times
+
 _PARQUET_DIR = Path(__file__).resolve().parent.parent / "data" / "futures_1m"
 REQUIRED_COLUMNS = {"open", "high", "low", "close", "volume"}
 # Canonical interval strings used in backend
@@ -130,18 +132,6 @@ def _persist_dataset_info(info: dict, locator: dict | None = None) -> None:
         raise RuntimeError(f"Dataset registry save failed: {exc}") from exc
 
 #Internal helpers
-def _archive_times(values: pd.Series) -> pd.Series:
-    """Give archive bar times their timezone.
-
-    fetch_databento.py saves New York wall time without one, while the rest of
-    the app reads a missing timezone as UTC.
-    """
-    ts = pd.to_datetime(values)
-    if ts.dt.tz is None:
-        ts = ts.dt.tz_localize("America/New_York")
-    return ts.dt.tz_convert("UTC")
-
-
 def _extract_arrays(df: pd.DataFrame) -> dict:
     """Pull OHLCV columns out as contiguous float64 numpy arrays.
  
@@ -201,19 +191,9 @@ def _normalise_loaded_frame(df: pd.DataFrame) -> pd.DataFrame:
     """Clean a raw OHLCV frame into the shape the rest of the app expects."""
     df = df.copy()
 
-    if "ts_event" in df.columns:
-        df["ts_event"] = _archive_times(df["ts_event"])
-        df.set_index("ts_event", inplace=True)
-        df.index.name = "date"
-    elif "date" in df.columns:
-        df["date"] = pd.to_datetime(df["date"])
-        df.set_index("date", inplace=True)
-    else:
-        df.index = pd.to_datetime(df.index)
-        df.index.name = "date"
-
-    if df.index.tz is not None:
-        df.index = df.index.tz_convert("UTC").tz_localize(None)
+    # Keep the UTC label, like database bars. Without it the listed dates can't
+    # be used to slice, and browsers read trade times as local time.
+    df.index = pd.DatetimeIndex(archive_times(df), name="date")
 
     df.columns = df.columns.str.lower()
     ohlcv_cols = [c for c in ["open", "high", "low", "close", "volume"] if c in df.columns]
@@ -373,7 +353,7 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
         if interval == "1d":
             group_key = df.index.date   #Calendar date of each 1m bar
         else:
-            group_key = df.index.to_series().dt.to_period("W").dt.start_time.values #ISO week start (Monday) for each bar
+            group_key = df.index.tz_localize(None).to_series().dt.to_period("W").dt.start_time.values #ISO week start (Monday) for each bar
         
         grouped = df.groupby(group_key)
         bar_counts = grouped["close"].count()
@@ -383,7 +363,7 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
             if bar_counts[period] < min_bars:
                 continue #drop incomplete sessions at head/tail
             resampled_rows.append({
-                "date": pd.Timestamp(period),
+                "date": pd.Timestamp(period, tz=df.index.tz),
                 "open": grp["open"].iloc[0] if "open" in grp else float("nan"),
                 "high": grp["high"].max() if "high" in grp else float("nan"),
                 "low": grp["low"].min()   if "low" in grp else float("nan"),
@@ -432,7 +412,7 @@ def list_parquet_symbols() -> list[dict]:
         try:
             # Read only the timestamp column to get range without loading all data
             meta_df = pd.read_parquet(path, columns=["ts_event"])
-            ts = _archive_times(meta_df["ts_event"])
+            ts = archive_times(meta_df)
             results.append({
                 "symbol_key": symbol_key,
                 "symbol": label,
@@ -465,7 +445,7 @@ def load_parquet(
     ("NQ_c_0"). The loader:
 
     - normalises Databento timestamps (`ts_event`) to `date`
-    - removes timezone information
+    - converts them from New York time to UTC
     - drops unused columns
     - validates required OHLCV fields
     - optionally slices by date range
