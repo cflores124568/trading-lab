@@ -242,7 +242,7 @@ def _row_to_candidate(row) -> dict:
         "win_rate": _maybe_float(row["win_rate"]),
         "max_drawdown": _maybe_float(row["max_drawdown"]),
         "profit_factor": _maybe_float(row["profit_factor"]),
-        "passed": row["passed"],
+        "passed": _maybe_bool(row["passed"]),
         "metrics": _maybe_json(row["metrics"]),
         "prop_firm_eval": _maybe_json(row["prop_firm_eval"]),
         "lifecycle_status": row["lifecycle_status"],
@@ -286,3 +286,10 @@ def _maybe_int(value: Any) -> int | None:
     if value is None:
         return None
     return int(value)
+
+
+def _maybe_bool(value: Any) -> bool | None:
+    # A single-row pandas read returns numpy.bool_, which psycopg2 can't save.
+    if value is None or pd.isna(value):
+        return None
+    return bool(value)

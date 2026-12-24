@@ -292,6 +292,37 @@ class PaperRunnerPostgresFencingTests(unittest.TestCase):
         )
         self.assertEqual(paper_session_store.get_paper_session(self.session_id)["current_position"]["side"], "buy")
 
+    def test_candidate_with_a_prop_result_survives_reload_and_save(self):
+        # Every candidate promoted from an experiment run has a pass/fail result.
+        for passed in (True, False, None):
+            with self.subTest(passed=passed):
+                candidate_service._save_candidate_any({**self.candidate, "passed": passed})
+                loaded = candidate_repo.get_candidate(self.candidate_id)
+                self.assertIs(loaded["passed"], passed)
+                by_run = candidate_repo.get_candidate_by_run(self.candidate["experiment_run_id"])
+                self.assertIs(by_run["passed"], passed)
+                candidate_service._save_candidate_any(loaded)
+                self.assertIs(candidate_repo.get_candidate(self.candidate_id)["passed"], passed)
+
+    def test_paper_bot_can_be_created_from_a_candidate_with_a_prop_result(self):
+        candidate_service._save_candidate_any({
+            **self.candidate, "lifecycle_status": "candidate", "paper_bot": None, "passed": True,
+        })
+        candidate = candidate_service.create_paper_bot_from_candidate(self.candidate_id)
+        self.assertEqual(candidate["paper_bot"]["status"], "draft")
+        self.assertIs(candidate["paper_bot"]["guardrails"]["required_prop_pass"], True)
+
+    def test_worker_saves_a_proposal_for_a_candidate_with_a_prop_result(self):
+        candidate_service._save_candidate_any({**self.candidate, "passed": False})
+        self.session["runner_state"]["policy_mode"] = "approval_required"
+        paper_session_service._save_paper_session_any(self.session)
+        self.advance()
+        current = paper_session_repo.get_paper_session(self.session_id)
+        self.assertEqual(current["status"], "paused")
+        self.assertEqual(current["runner_state"]["bars_processed"], 1)
+        self.assertEqual(current["runner_state"]["pending_decision"]["status"], "pending_approval")
+        self.assertIs(candidate_repo.get_candidate(self.candidate_id)["passed"], False)
+
     def test_failed_bar_is_rolled_back_before_fenced_failure_marker(self):
         def signal(*args):
             raise ValueError("strategy failed")
