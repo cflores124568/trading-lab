@@ -72,47 +72,42 @@ compare every bar again without writing anything, run this from `backend/`:
 ./venv/bin/python db/migrate_parquet_to_pg.py --verify
 ```
 
-Run it after any manual change or restore. If `npm run bootstrap` stops because of
+It checks times and values, not that the archive itself is complete. Run it after
+any manual change or restore. If `npm run bootstrap` stops because of
 the import, the database itself is still running.
 
 An update fetch resumes from the archive. Without one, it uses the database only
 if its bars are recorded as verified. If it cannot read the database, it stops
 instead of choosing a default range. Always check the price before fetching.
 
-### Repairing a shifted database
+### Repairing a database
 
-A stopped import does not mean you should replace the data.
+**Gaps:** `--replace --symbols MNQ` reloads a symbol from the archive. It runs only
+if every stored bar would keep its time, prices and volume, so it can add missing
+bars but never move, change or drop one. Back up the database first.
 
-`--replace` deletes and reloads all bars for the symbols you name. It runs only
-if every stored bar, prices and volume included, is in the archive under a single
-reading of its time, and there are at least 390 of them. It refuses `mixed` and
-`unknown` data, including data Databento has since revised. Those need to be
-worked out by hand on a copy.
+**Shifted, mixed or unknown bars:** there is no automatic repair. Even `shifted`
+is only a diagnosis. A correct bar can hide among shifted ones if a later bar has
+the same values, and comparing with the same archive cannot reveal it. Build a
+corrected copy and keep the original:
 
 1. **Stop everything that writes.** Pause paper sessions, leave pending approvals
-   and campaigns alone, and stop the workers, imports and fetches. Note each
-   symbol's bar count, date range and gaps, plus the sessions and campaigns that
-   used it.
-2. **Make sure you can go back.** Back up the database and the parquet archive.
-   Restore the database backup somewhere else and check that it works.
-3. **Rehearse on that copy.** Point `DATABASE_URL` at it and check the `Database`
-   line the import prints. Run `db/migrate_parquet_to_pg.py --verify`, then
-   `--replace --symbols MNQ`, naming only the affected symbols. Watch the time,
-   memory and disk space it needs. Other writers are blocked until it finishes.
-4. **Check the copy.** Run `--verify` again. Compare the counts, dates and gaps
-   with your notes, allowing for the four or five hour shift. Check the 09:30 New
-   York open in winter and summer, the weekends when clocks change, and where the
-   next fetch would start.
-5. **Decide, then repeat on the real database.** Confirm the `Database` line names
-   the right one, and repeat every check from step 4 on it. All symbols are saved
-   together, so an error before saving changes nothing. If the connection drops
-   while saving, run `--verify` before trying again. To undo a finished
-   replacement, restore the backup.
-6. **Clear what was built from the old bars.** Restart the backend and workers, and
-   load datasets again so their dates and counts are right. The hourly view
-   `ohlcv_1h` refreshes only the last 90 days by itself. The app does not read it,
-   but if you do, run `CALL refresh_continuous_aggregate('ohlcv_1h', NULL, NULL);`.
-7. **Treat older results as unverified.** Keep them, but start new backtests,
+   and campaigns alone, and stop the workers, imports and fetches. Back up the
+   database and the parquet archive, and check that the backup restores.
+2. **Load the archive into a new, empty database.** Create it with
+   [`schema.sql`](../backend/db/schema.sql), point `DATABASE_URL` at it, and check
+   the `Database` line the import prints. Then run the import without `--replace`.
+3. **Account for every original bar.** Compare counts, dates and gaps for each
+   symbol, allowing for the shift. Explain every difference using something other
+   than this archive, such as import records or a fresh copy of the source data.
+   Check the 09:30 New York open in winter and summer, and the weekends when
+   clocks change.
+4. **Decide what to do with the original.** Moving the corrected bars into it is a
+   separate step that needs its own review. Keep the backup afterwards. Restart
+   the backend and workers, and load datasets again. The hourly view `ohlcv_1h`
+   refreshes only the last 90 days by itself. The app does not read it, but if you
+   do, run `CALL refresh_continuous_aggregate('ohlcv_1h', NULL, NULL);`.
+5. **Treat older results as unverified.** Keep them, but start new backtests,
    experiments, campaigns and paper sessions. Do not resume a paper session from
    an old position in the data, and do not reuse a holdout that was already
    opened as new evidence.
