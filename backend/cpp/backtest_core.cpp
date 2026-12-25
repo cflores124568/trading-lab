@@ -257,9 +257,9 @@ static RunResult run_core(
             execution_base = round_to_tick(opens[i]);
         }
 
-        // Close existing position on signal flip
+        // Close existing position on signal flip. A signal of 2 or -2 only closes.
         if(pos.open){
-            const bool should_close = (pos.side == 1 && signal == -1) || (pos.side ==-1 && signal ==  1);
+            const bool should_close = (pos.side == 1 && signal < 0) || (pos.side ==-1 && signal > 0);
             if(should_close){
                 const double exit_price = cfg.use_synthetic_quotes
                     ? flatten_price(pos.side, quote)
@@ -273,7 +273,7 @@ static RunResult run_core(
         const bool session_is_closing =
             cfg.exit_at_session_end && cfg.session_end != nullptr && cfg.session_end[i] != 0;
 
-        if(!pos.open && signal != 0 && i < n - 1 && !session_is_closing){
+        if(!pos.open && (signal == 1 || signal == -1) && i < n - 1 && !session_is_closing){
             double entry_atr = 0.0;
             bool atr_ok = true;
             if (uses_atr) {
@@ -782,6 +782,7 @@ py::list run_backtest_batch(
 
 PYBIND11_MODULE(backtest_core, m) {
     m.doc() = "High-performance backtest kernel (C++17 + pybind11)";
+    m.attr("CLOSE_ONLY_SIGNALS") = true;  // Python checks this before sending +2/-2
 
     m.def(
         "run_backtest_kernel",
@@ -825,7 +826,8 @@ PYBIND11_MODULE(backtest_core, m) {
         highs           : 1-D float64 array  — bar highs (brackets + quote volatility)
         lows            : 1-D float64 array  — bar lows
         closes          : 1-D float64 array  — bar closing prices
-        signals         : 1-D int32  array   — +1 long, -1 short, 0 flat
+        signals         : 1-D int32  array   — +1 long, -1 short, 0 flat,
+                                               +2/-2 close the opposite side only
         initial_balance : float              — starting cash
         position_size   : int                — whole contracts per trade (fixed sizing)
         commission      : float              — round-trip commission per contract

@@ -87,8 +87,9 @@ def _bar_minutes(df: pd.DataFrame) -> int:
 def _session_ends(local: pd.DatetimeIndex, start: int, end: int) -> np.ndarray:
     """Return the session end for each bar's day, in minutes after midnight.
 
-    A closed day ends where it starts, so no bar fits inside. Sessions that never
-    touch 09:30-16:00 keep their own hours.
+    A closed day ends where it starts, so no bar fits inside, and an early close
+    ends the session. Regular days, and sessions that never touch 09:30-16:00, keep
+    the hours they were given.
     """
     if end <= 9 * 60 + 30 or start >= 16 * 60:
         return np.full(len(local), end)
@@ -97,7 +98,7 @@ def _session_ends(local: pd.DatetimeIndex, start: int, end: int) -> np.ndarray:
     for day in days:
         hours = cash_hours(day.year).get(day.date())
         close = hours[1].hour * 60 + hours[1].minute if hours else start
-        ends.append(min(end, close))
+        ends.append(min(end, close) if close < 16 * 60 else end)
     return np.asarray(ends, dtype=np.int64)[day_number]
 
 
@@ -121,8 +122,14 @@ def add_session_indicators(df: pd.DataFrame, strategy_type: str, params: dict) -
     # Entry signals are evaluated at bar close and filled at the next open.
     # Do not send a new entry on the last bar of the session.
     df["session_entry_allowed"] = inside & (elapsed + duration < length)
+    # With bars missing, that next open can be hours or days later. The newest bar
+    # has no next one yet, and paper trading acts on it right away.
+    minute, day = elapsed + start, local.date
+    fills_in_session = np.ones(len(df), dtype=bool)
+    fills_in_session[:-1] = (day[1:] == day[:-1]) & (minute[1:] < (start + length)[:-1])
+    df["session_entry_fills"] = fills_in_session
     df["session_elapsed_minutes"] = elapsed + duration
-    df["session_day"] = local.date
+    df["session_day"] = day
     df["vwap"] = np.nan
     session = df.loc[inside, ["high", "low", "close", "volume", "session_day"]].copy()
     session["elapsed"] = elapsed[inside]
@@ -175,4 +182,14 @@ def generate_session_signals(df: pd.DataFrame, strategy_type: str, params: dict)
         previous = deviation.shift()
         df.loc[ready & (deviation <= -threshold) & (~previous_ready | (previous > -threshold)), "signal"] = 1
         df.loc[ready & (deviation >= threshold) & (~previous_ready | (previous < threshold)), "signal"] = -1
+    return df
+
+
+def expire_unfilled_entries(df: pd.DataFrame) -> pd.DataFrame:
+    """Make signals that would fill after their session close-only.
+
+    Doubling a signal tells the engine to close an opposite position without
+    opening a new one. Runs last, so filters and cooldown see the usual signals.
+    """
+    df.loc[~df["session_entry_fills"], "signal"] *= 2
     return df

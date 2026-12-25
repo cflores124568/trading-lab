@@ -26,6 +26,15 @@ except ImportError:
 # so batch availability gets its own flag instead of piggybacking.
 _CPP_BATCH_AVAILABLE = _CPP_AVAILABLE and hasattr(_core, "run_backtest_batch")
 
+# Signals of 2 or -2 close an opposite position without opening one. An older
+# .so would open on them, so those runs use the Python loop until it's rebuilt.
+_CPP_CLOSE_ONLY = _CPP_AVAILABLE and getattr(_core, "CLOSE_ONLY_SIGNALS", False)
+
+
+def _cpp_understands(*signal_arrays) -> bool:
+    return _CPP_CLOSE_ONLY or all((np.abs(np.asarray(s)) <= 1).all() for s in signal_arrays)
+
+
 # Public API  
 
 def run_backtest(
@@ -102,7 +111,8 @@ def run_backtest(
     # and it's what the parity test checks the kernel against.
     has_ohlc_range = {"high", "low"} <= set(df.columns)
     needs_ohlc_range = uses_bar_extremes or uses_synthetic_quotes
-    if daily_loss_soft_limit is None and _CPP_AVAILABLE and (has_ohlc_range or not needs_ohlc_range):
+    if (daily_loss_soft_limit is None and _CPP_AVAILABLE and (has_ohlc_range or not needs_ohlc_range)
+            and _cpp_understands(df["signal"])):
         try:
             return _run_cpp(
                 df,
@@ -231,7 +241,8 @@ def run_backtest_batch(
 
     has_ohlc_range = {"high", "low"} <= set(df.columns)
     needs_ohlc_range = uses_bar_extremes or uses_synthetic_quotes
-    if daily_loss_soft_limit is None and _CPP_BATCH_AVAILABLE and (has_ohlc_range or not needs_ohlc_range):
+    if (daily_loss_soft_limit is None and _CPP_BATCH_AVAILABLE and (has_ohlc_range or not needs_ohlc_range)
+            and _cpp_understands(*signal_arrays)):
         closes = df["close"].to_numpy(dtype=np.float64)
         try:
             raw_results = _core.run_backtest_batch(
@@ -649,10 +660,11 @@ def _run_python(
             execution_base = float(quote["reference"])
 
         # A flip closes the old trade and opens the new one at the next bar open.
+        # A close-only signal (2 or -2) stops after closing.
         if position is not None:
             should_close = (
-                (position["side"] == "buy"  and signal == -1) or
-                (position["side"] == "sell" and signal ==  1)
+                (position["side"] == "buy"  and signal < 0) or
+                (position["side"] == "sell" and signal > 0)
             )
             if should_close:
                 if execution_mode == "synthetic_quotes" and quote is not None:
@@ -674,7 +686,7 @@ def _run_python(
             and session_flags is not None
             and bool(session_flags[i])
         )
-        if position is None and signal != 0 and i < len(df) - 1 and not session_is_closing:
+        if position is None and abs(signal) == 1 and i < len(df) - 1 and not session_is_closing:
             side = "buy" if signal == 1 else "sell"
 
             entry_atr = float(atr_values[i - 1]) if uses_atr else None

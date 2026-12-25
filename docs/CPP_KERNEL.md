@@ -19,6 +19,13 @@ handles trailing stops, breakeven moves, time stops, and session-close
 flattening. So the C++ path is the primary engine now, not just the fast lane
 for the simple case.
 
+## Signals
+
+`1` goes long, `-1` goes short and `0` does nothing. `2` and `-2` only close a
+position on the other side. ORB and VWAP use them when missing bars would push an
+entry past the end of its session. A kernel built before they existed would open a
+position, so Python runs those itself until you rebuild it.
+
 ## Position Sizing
 
 - `position_size` is always a whole number of contracts. The Python wrapper

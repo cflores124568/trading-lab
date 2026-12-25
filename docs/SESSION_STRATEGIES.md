@@ -19,12 +19,14 @@ catalog; the agentic hypothesis allowlist is unchanged.
 - [New York stock market hours](../backend/market_hours.py) decide each day's
   session, as in AI replay. There are no entries on stock market holidays, even
   though futures trade for part of most of them. On an early close, usually 13:00,
-  the session ends then. This applies to every symbol, including gold. A custom
+  the session ends then. On regular days the entry cutoff you set applies, even
+  after 16:00. This applies to every symbol, including gold. A custom
   session that never touches 09:30–16:00 keeps its own hours.
 - New entries are restricted to bars fully inside the session whose close
   precedes the entry cutoff. No new signal is sent on the final session bar.
   Each completed-bar signal fills at the next available bar's open using the
-  existing execution/slippage model.
+  existing execution/slippage model. If bars are missing and that open is past the
+  end of the session, the entry expires. It still closes an opposite position.
 - Entry cutoff does **not** close an existing position. Both strategies use
   the existing bracket exits, opposite entry signals, and dataset-end close.
   Without brackets, positions can remain open overnight. VWAP is **not** an
@@ -63,7 +65,8 @@ dated by the trading day they end on; rows dated on a weekend can't form weeks.
 Daily and weekly runs made before this rule used midnight UTC. Their dates can now
 load different minutes, so repeat older runs and Alpha Lab campaigns before
 comparing them with new ones. The same goes for ORB and VWAP runs that include
-holidays or early closes, which used to allow entries until 16:00.
+holidays, early closes or missing bars near the end of a session. With a cooldown,
+dropping one entry can also change later days.
 
 ### Checking an older database
 
