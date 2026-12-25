@@ -5,8 +5,9 @@
 I found no reliable profit in any setup I tested. I had Claude trade past days of Micro
 Nasdaq futures (MNQ) in simulation. The first two versions made money for 14 days, then
 lost it over the next 30. The last version made $3,083.00, but Claude said it might know
-some of the dates. I then showed two Claude models past days with the date hidden. Sonnet
-5.6 named the exact date on 20 of 20 days, and Opus 5.5 on 14 of 20.
+some of the dates. I then ran a memory check on two other Claude models. With the date
+removed but news times left in, Sonnet 5.6 named the exact date on 20 of 20 days and Opus
+5.5 on 14 of 20. With the chart disguised, they named 1 and 0.
 
 ## The test
 
@@ -31,15 +32,15 @@ then ran each on the same 30 new days.
 
 | After fees, one contract | First 14 days | Next 30 days | All 44 days | Trades ahead after an hour, or at the close if sooner |
 |---|---|---|---|---|
-| Intraday charts | +$788.00 | -$1,129.50 | -$341.50 | 52% of 151 |
-| Plus daily and overnight charts | +$822.50 | -$1,680.00 | -$857.50 | 51% of 135 |
+| Intraday charts | +$788.00 | -$1,129.50 | -$341.50 | 51% of 151 |
+| Plus daily and overnight charts | +$822.50 | -$1,680.00 | -$857.50 | 52% of 135 |
 | Simple trend rule | -$244.50 | +$32.50 | -$212.00 | |
 | Buy and hold | +$350.50 | -$2,069.50 | -$1,719.00 | |
 | Sell and hold | -$532.50 | +$1,829.00 | +$1,296.50 | |
 
-Claude picked the right direction about half the time, and tight stops added to the losses.
-Claude Sonnet 5.6 came close to breaking even over the first 14 days, so I stopped testing
-it there.
+Claude picked the right direction about half the time. In the two versions, 142 of 151 and
+126 of 135 trades hit their stop. Claude Sonnet 5.6 came close to breaking even over the
+first 14 days, so I stopped testing it there.
 
 ## Last version
 
@@ -59,8 +60,13 @@ I then read the reasons it gave. One said:
 | All other days | 83 | +$333.50 | 42 |
 
 Most of the profit came from those 15 days. I cannot tell whether memory caused it. Claude
-may have known what happened next, so the test was contaminated and I do not count the
-profit as skill.
+said it recalled how some of these days closed, so the test was contaminated and I do not
+count the profit as skill.
+
+On 10 of these days Claude said which way it remembered the day going, and price went that
+way from 10:00 to the close each time. The majority answer matched the memory on 8 days and
+won 7. It went the other way on 2 and lost both. That fits memory driving the profit but
+does not prove it, since Claude also gave chart reasons for every trade.
 
 I first counted 16 days. When I reread the reasons I dropped July 11, because Claude
 mentioned a "tariff-style selloff" but never named a date or said it remembered the day.
