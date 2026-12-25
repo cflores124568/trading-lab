@@ -217,12 +217,13 @@ def _normalise_loaded_frame(df: pd.DataFrame) -> pd.DataFrame:
 def _slice_and_resample_frame(
     df: pd.DataFrame,
     interval: str,
+    source: str | None,
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
     """Build candles, then pick them by start time so a range never cuts one short."""
-    if interval != "1min" and not df.empty:
-        df = resample_ohlcv(df, interval)
+    if interval not in ("1min", source) and not df.empty:
+        df = resample_ohlcv(df, interval, source)
     if start_date:
         df = df.loc[start_date:]
     if end_date:
@@ -255,7 +256,7 @@ def _load_parquet_frame(
     interval = normalise_interval(interval)
     df = pd.read_parquet(path)
     df = _normalise_loaded_frame(df)
-    df = _slice_and_resample_frame(df, interval, start_date=start_date, end_date=end_date)
+    df = _slice_and_resample_frame(df, interval, "1min", start_date=start_date, end_date=end_date)
 
     if df.empty:
         raise ValueError(
@@ -357,8 +358,11 @@ def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: s
 
 
 #OHLCV resampler
-def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
-    """Resample 1-minute OHLCV DataFrame to longer intervals up to weekly 
+def resample_ohlcv(df: pd.DataFrame, interval: str, source: str | None) -> pd.DataFrame:
+    """Resample OHLCV bars of size `source` to longer intervals up to weekly
+
+    Raises ValueError if any bar would belong to two candles. Candles are always
+    cut in UTC, whatever timezone the bars carry.
 
     Accepts aliases like `"1m"` or canonical strings like `"1min"` — both work fine.
     Intraday intervals use pandas resample. Daily and weekly group by futures trading
@@ -366,6 +370,9 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     on. Weeks start on Monday's trading day. db.candle_start() is the SQL version.
     """
     interval = normalise_interval(interval)
+    if df.index.tz is not None:
+        df = df.tz_convert("UTC")
+    _require_whole_bars(df.index, source, interval)
 
     agg_funcs: dict[str, str] = {
         "open": "first",
@@ -508,13 +515,8 @@ def get_candles(
     if interval:
         interval = normalise_interval(interval)
  
-    if interval and interval != "1min":
-        source = _NORMALISE_INTERVAL.get(dataset["info"].get("interval"))
-        if interval == source:
-            interval = "1min"
-        else:
-            _require_whole_bars(df.index, source, interval)
-    df = _slice_and_resample_frame(df, interval or "1min", start_date, end_date)
+    source = _NORMALISE_INTERVAL.get(dataset.get("info", {}).get("interval"))
+    df = _slice_and_resample_frame(df, interval or "1min", source, start_date, end_date)
  
     if limit is not None and limit > 0:
         df = df.tail(limit)
@@ -667,7 +669,10 @@ def load_csv(file_bytes: bytes, name: str, interval: str | None = None) -> dict:
 
     #errors='coerce' turns unparseable dates into NaT, so we can count bad rows 
     time_col = "date" if "date" in df.columns else "datetime"
-    df[time_col] = pd.to_datetime(df[time_col], errors='coerce')
+    # Times with an offset become UTC, even if the offset changes partway through.
+    # Times without one already mean UTC.
+    has_offset = not pd.api.types.is_datetime64_dtype(df[time_col])
+    df[time_col] = pd.to_datetime(df[time_col], errors='coerce', utc=has_offset)
 
     invalid_dates = df[time_col].isna().sum()
     if invalid_dates == len(df):

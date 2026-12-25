@@ -23,6 +23,9 @@ def archive_times(df: pd.DataFrame) -> pd.Series:
             raise ValueError(
                 f"The archive has a bar in an hour the clock change skips or repeats: {exc}"
             ) from exc
+    # A one-minute bar that starts mid-minute would run into the next candle.
+    if (ts != ts.dt.floor("min")).any():
+        raise ValueError("The archive has a bar that doesn't start on a whole minute.")
     return ts.dt.tz_convert("UTC").dt.as_unit("ns")
 
 

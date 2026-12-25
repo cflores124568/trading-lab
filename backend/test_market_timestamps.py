@@ -254,6 +254,23 @@ class ArchiveClockTests(ArchiveCase):
         with self.assertRaisesRegex(ValueError, "interval"):
             self.upload("2023-07-11 14:00", interval="7m")
 
+    def test_uploads_with_an_offset_build_the_same_candles_as_utc(self):
+        starts = pd.date_range("2023-03-10 14:00", "2023-03-13 03:59", freq="1min", tz="UTC")[::7]
+        zones = {name: [at.isoformat() for at in starts.tz_convert(name)]
+                 for name in ("UTC", "Etc/GMT+5", "Asia/Kathmandu", "America/New_York")}  # The last changes offset.
+        zones["none"] = [at.isoformat() for at in starts.tz_localize(None)]
+        whole = {name: self.upload(*times, interval="1m") for name, times in zones.items()}
+        for interval in INTERVALS:
+            expected = data_loader.get_candles(whole["UTC"], interval)
+            for name, dataset in whole.items():
+                with self.subTest(interval=interval, zone=name):
+                    self.assertEqual(data_loader.get_candles(dataset, interval), expected)
+        self.assertEqual([c["time"] % 14400 for c in data_loader.get_candles(whole["Asia/Kathmandu"], "4h")][0], 0)
+        with self.assertRaisesRegex(ValueError, "mixing prices"):
+            data_loader.get_candles(self.upload("2023-01-10 18:30-05:00", interval="1h"), "4h")
+        monday, = data_loader.get_candles(self.upload("2023-07-09 18:00-04:00", interval="1d"), "1w")
+        self.assertEqual(monday["time"], pd.Timestamp("2023-07-10", tz="UTC").timestamp())
+
     def test_upload_route_keeps_the_stated_bar_size(self):
         app = FastAPI()
         app.include_router(data_router)
@@ -272,7 +289,8 @@ class ArchiveClockTests(ArchiveCase):
         bar = next(archive_rows(WINTER))
         no_name = {("date" if k == "ts_event" else k): v for k, v in bar.items()}
         for rows in ([no_name], [{**bar, "ts_event": "2023-01-03 09:30"}],
-                     [{**bar, "ts_event": datetime(2023, 3, 12, 2, 30)}], [{**bar, "ts_event": datetime(2023, 11, 5, 1, 30)}]):
+                     [{**bar, "ts_event": datetime(2023, 3, 12, 2, 30)}], [{**bar, "ts_event": datetime(2023, 11, 5, 1, 30)}],
+                     [{**bar, "ts_event": datetime(2023, 7, 11, 10, 4, 30)}]):
             self.write(*rows)
             for name, read in (("loader", lambda: data_loader._load_parquet_frame("MNQ")),
                                ("import", lambda: migration.load_parquet(self.path, "MNQ"))):

@@ -51,7 +51,9 @@ Larger candles can only be built from bars that fit whole inside them. A four-ho
 bar can hold prices from two trading days, so a dataset loaded at four hours cannot
 be turned into daily candles. The request is refused; load the data at the size you
 need instead. A CSV upload can state its bar size with `?interval=5min`. Without
-one, its bars can be read as stored but not combined.
+one, its bars can be read as stored but not combined. Upload times with an offset
+are converted to UTC, and times without one are read as UTC. Daily rows should be
+dated by the trading day they end on; rows dated on a weekend can't form weeks.
 
 Daily and weekly runs made before this rule used midnight UTC. Their dates can now
 load different minutes, so repeat older runs and Alpha Lab campaigns before
