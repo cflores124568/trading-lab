@@ -33,6 +33,8 @@ the same candle the same way.
 Claude can already trade full past sessions and be compared with simple rules on
 the same days. Still to do:
 
+- Run the [memory check](docs/AI_TRADER.md#check-whether-the-model-remembers-the-day) to
+  see if the model recognizes past days, and if disguising them stops it.
 - Ask for a decision when a setup appears, not only on a timer.
 - Recover in the middle of a session without repeating a trade.
 - Compare models on sessions none of them have seen.

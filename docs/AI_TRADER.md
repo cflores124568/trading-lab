@@ -173,6 +173,35 @@ Claude may have seen news about these sessions in training. Withholding the
 date reduces that risk without removing it. [Tests](../backend/test_agent_days.py)
 run offline.
 
+## Check whether the model remembers the day
+
+Withholding the date is not enough if the prices give it away. The
+[memory check](../backend/agent_memory.py) shows Claude the trader's 10:00 view of
+past days and asks one question: what date is this? It places no trades.
+[Turn off paid extra usage](#before-any-live-model-run) first.
+
+```bash
+backend/venv/bin/python backend/agent_memory.py --model claude-opus-5-5 --days 20 --confirm-credits-off
+backend/venv/bin/python backend/agent_memory.py --model claude-opus-5-5 --report
+```
+
+Each day is asked about twice, in separate questions:
+
+| View | What Claude sees |
+| --- | --- |
+| Original | What the trader sees with `--context`, limited to the last five trading days |
+| Disguised | The same chart with prices and volume each multiplied by a random constant, and no market name or news schedule |
+
+The report counts exact dates and guesses within three days. `luck` is how many of
+those the same guesses would score against the other days in the sample. Originals
+well above `luck` mean Claude recognizes the days. If disguised days fall back to
+about `luck`, the disguise hides the date.
+
+The disguise keeps the shape of the chart, so a very unusual day could still be
+recognized. A low score shows that Claude could not name the date, not that
+memory had no influence. [Tests](../backend/test_agent_memory.py) run offline and
+check that disguised indicators match ones computed from scaled prices.
+
 ## Model connections
 
 [Claude](../backend/claude_provider.py) and [Codex](../backend/codex_provider.py)
