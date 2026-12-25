@@ -55,7 +55,7 @@ export const DEFAULT_YFINANCE_SYMBOL = YFINANCE_SYMBOLS[0];
 
 // Intervals 
 // resampleRule: pandas rule passed to data_loader.py resample_ohlcv().
-//      null = sessionware groupby required (daily+).
+//      null = grouped by futures trading day, 18:00 to 17:00 New York (daily+).
 // yfinanceInterval: what yfinance accepts. null = not supported by yfinance.
 // maxLiveDays: yfinance history cap. null = N/A (backtest-only interval).
 

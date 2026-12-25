@@ -12,6 +12,7 @@ import {
   simulateReplaySession,
   type ReplayAction,
 } from "../src/services/replaySimulator.ts";
+import { formatCandleTime } from "../src/services/tradeFormatting.ts";
 import type { Candle, PropFirmRules, Trade } from "../src/services/api.ts";
 import { buildReplayExecutionAnalytics } from "../src/services/executionAnalytics.ts";
 import { getMffuDrawdown } from "../src/services/mffuDrawdown.ts";
@@ -170,6 +171,22 @@ test("backend trade times land on their candle in any browser timezone", () => {
       process.env.TZ = zone;
       assert.deepEqual(getTradeEntryIndices(candles, trades), [1]);
       assert.equal(Date.parse(getCandleTime(candles[1])), Date.parse(trades[0].entry_time));
+    }
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
+});
+
+test("daily candles show their trading date in any browser timezone", () => {
+  const original = process.env.TZ;
+  const day = Date.UTC(2023, 6, 5) / 1000;
+  const expected = new Date(2023, 6, 5).toLocaleDateString();
+  try {
+    for (const zone of ["America/Los_Angeles", "UTC", "Asia/Tokyo"]) {
+      process.env.TZ = zone;
+      assert.equal(formatCandleTime([{ time: day }, { time: day + 86_400 }], day), expected);
+      assert.equal(formatCandleTime([{ time: day }, { time: day + 300 }], day), new Date(day * 1000).toLocaleString());
     }
   } finally {
     if (original === undefined) delete process.env.TZ;
