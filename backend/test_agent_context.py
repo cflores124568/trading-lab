@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 
 from agent_context import Background
 from agent_day import run_day, scripted_replies
-from agent_sessions import NY
+from market_hours import NY
 from mock_agent_provider import ScriptedProvider
 from test_agent_day import RULES
 

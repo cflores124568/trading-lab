@@ -80,6 +80,50 @@ class SessionStrategyTests(unittest.TestCase):
                          opening_range_minutes=2, session_end=935)
         self.assertEqual(result.signal.tolist(), [0, 0, 1, 0, 0, 0, 0])
 
+    def entries(self, day, start="09:30", minutes=390, **params):
+        """New York times that allow an entry, with a VWAP stretch on every other bar."""
+        df = frame([100, 98] * (minutes // 2), start=f"{day} {start}")
+        result = signals(df, "vwap_mean_reversion", warmup_minutes=0, **params)
+        times = result.index.tz_convert("America/New_York").strftime("%H:%M")
+        self.assertFalse(result.signal[~result.session_entry_allowed].any())
+        self.assertEqual(bool(result.signal.any()), bool(result.session_entry_allowed.any()))
+        return list(times[result.session_entry_allowed])
+
+    def test_no_entries_on_exchange_holidays(self):
+        # Futures trade until about 13:00 on most of these, but the stock market is closed.
+        for day in ("2023-01-16", "2023-04-07", "2023-07-04", "2023-11-23"):
+            with self.subTest(day=day):
+                self.assertEqual(self.entries(day), [])
+                self.assertFalse(signals(frame([100] * 15 + [102], start=f"{day} 09:30")).signal.any())
+
+    def test_early_closes_move_the_entry_cutoff(self):
+        for day, last in (("2023-07-03", "12:58"), ("2023-11-24", "12:58"), ("2023-07-05", "15:58")):
+            with self.subTest(day=day):
+                allowed = self.entries(day)
+                self.assertEqual((allowed[0], allowed[-1]), ("09:30", last))
+        self.assertEqual(self.entries("2023-11-24", session_end=1200)[-1], "11:58")
+        self.assertEqual(self.entries("2023-11-24", start="14:00", minutes=60, session_start=1400), [])
+
+    def test_opening_range_longer_than_a_short_day_never_trades(self):
+        df = frame([100] * 240 + [102, 100], start="2023-11-24 09:30")
+        self.assertFalse(signals(df, opening_range_minutes=240).signal.any())
+        normal = frame([100] * 240 + [102, 100], start="2023-11-22 09:30")
+        self.assertTrue(signals(normal, opening_range_minutes=240).signal.any())
+
+    def test_sessions_outside_stock_market_hours_ignore_its_calendar(self):
+        for day, start, session in (("2023-07-04", "03:00", dict(session_start=300, session_end=800)),
+                                    ("2023-07-03", "18:00", dict(session_start=1800, session_end=2100))):
+            with self.subTest(start=start):
+                self.assertEqual(len(self.entries(day, start=start, minutes=60, **session)), 60)
+
+    def test_holidays_do_not_change_the_days_around_them(self):
+        days = ("2023-11-22", "2023-11-23", "2023-11-24", "2023-11-27")
+        frames = [frame([100] * 15 + [102, 100] * 187, start=f"{day} 09:30") for day in days]
+        whole = signals(pd.concat(frames))
+        for day, alone in zip(days, frames):
+            with self.subTest(day=day):
+                self.assertEqual(whole.signal.loc[alone.index].tolist(), signals(alone).signal.tolist())
+
     def test_custom_opening_time(self):
         result = signals(frame([100] * 15 + [102], start="2024-01-02 08:00"),
                          session_start=800, session_end=1200)

@@ -3,16 +3,14 @@
 import argparse
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from functools import lru_cache
 from pathlib import Path
 from typing import Iterator
-from zoneinfo import ZoneInfo
 
-import pandas_market_calendars as calendars
 import pyarrow.parquet as pq
 
+from market_hours import cash_hours
+
 ARCHIVE = Path(__file__).parent / "data/futures_1m/MNQ_c_0.parquet"
-NY = ZoneInfo("America/New_York")
 MINUTE = timedelta(minutes=1)
 
 
@@ -39,17 +37,6 @@ class SessionGap(ValueError):
     """The requested session cannot continue past a missing or misordered bar."""
 
 
-@lru_cache(maxsize=8)
-def _schedule(year):
-    calendar = calendars.get_calendar("NYSE")
-    schedule = calendar.schedule(date(year, 1, 1), date(year, 12, 31))
-    return {
-        index.date(): (row.market_open.to_pydatetime().astimezone(NY),
-                       row.market_close.to_pydatetime().astimezone(NY))
-        for index, row in schedule.iterrows()
-    }
-
-
 def _aggregate(bars):
     return Candle(bars[0].start, bars[-1].end, bars[0].open,
                   max(b.high for b in bars), min(b.low for b in bars),
@@ -68,7 +55,7 @@ def _minute(row, start):
 
 def mnq_session(day: date, path: Path = ARCHIVE) -> Iterator[Completion]:
     """Closed dates yield nothing. Stop at the first gap without changing prior events."""
-    window = _schedule(day.year).get(day)
+    window = cash_hours(day.year).get(day)
     if window is None:
         return
     start, end = window

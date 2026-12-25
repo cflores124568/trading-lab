@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from agent_sessions import ARCHIVE, NY, Candle, _aggregate, _minute
+from agent_sessions import ARCHIVE, Candle, _aggregate, _minute
+from market_hours import NY
 
 DAYS = 15
 HALF_HOUR = timedelta(minutes=30)

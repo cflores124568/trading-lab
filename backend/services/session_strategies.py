@@ -2,7 +2,9 @@
 
 Timestamps label bar starts. Aware timestamps are converted to New York;
 naive timestamps are interpreted as UTC, matching the Databento loader.
-These generate entries only; exits remain the shared engine's responsibility.
+Days the New York stock market is closed have no session, and an early close
+ends it early. These generate entries only; exits remain the shared engine's
+responsibility.
 """
 
 import math
@@ -10,6 +12,8 @@ import re
 
 import numpy as np
 import pandas as pd
+
+from market_hours import cash_hours
 
 
 SESSION_STRATEGIES = {"orb", "vwap_mean_reversion"}
@@ -80,6 +84,23 @@ def _bar_minutes(df: pd.DataFrame) -> int:
     return int(minutes)
 
 
+def _session_ends(local: pd.DatetimeIndex, start: int, end: int) -> np.ndarray:
+    """Return the session end for each bar's day, in minutes after midnight.
+
+    A closed day ends where it starts, so no bar fits inside. Sessions that never
+    touch 09:30-16:00 keep their own hours.
+    """
+    if end <= 9 * 60 + 30 or start >= 16 * 60:
+        return np.full(len(local), end)
+    day_number, days = pd.factorize(local.tz_localize(None).normalize())
+    ends = []
+    for day in days:
+        hours = cash_hours(day.year).get(day.date())
+        close = hours[1].hour * 60 + hours[1].minute if hours else start
+        ends.append(min(end, close))
+    return np.asarray(ends, dtype=np.int64)[day_number]
+
+
 def add_session_indicators(df: pd.DataFrame, strategy_type: str, params: dict) -> pd.DataFrame:
     start, end = validate_session_params(strategy_type, params)
     if not isinstance(df.index, pd.DatetimeIndex) or not df.index.is_monotonic_increasing or not df.index.is_unique:
@@ -92,13 +113,14 @@ def add_session_indicators(df: pd.DataFrame, strategy_type: str, params: dict) -
         local = local.tz_localize("UTC")
     local = local.tz_convert("America/New_York")
     elapsed = np.asarray(local.hour * 60 + local.minute - start)
-    inside = (elapsed >= 0) & (elapsed + duration <= end - start)
+    length = _session_ends(local, start, end) - start
+    inside = (elapsed >= 0) & (elapsed + duration <= length)
     if np.any(inside & ((elapsed % duration != 0) | (local.second != 0) | (local.microsecond != 0))):
         raise ValueError("Bar boundaries must align with the New York session start. Choose a smaller interval or adjust the session start.")
 
     # Entry signals are evaluated at bar close and filled at the next open.
     # Do not send a new entry on the last bar of the session.
-    df["session_entry_allowed"] = inside & (elapsed + duration < end - start)
+    df["session_entry_allowed"] = inside & (elapsed + duration < length)
     df["session_elapsed_minutes"] = elapsed + duration
     df["session_day"] = local.date
     df["vwap"] = np.nan

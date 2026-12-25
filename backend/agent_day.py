@@ -17,7 +17,8 @@ from agent_context import Background, BiggerPicture, ViewBar
 from agent_decision import ACTIONS, InvalidDecision, parse_decision
 from agent_events import Event, events_at
 from agent_provider import DecisionProvider, DecisionRequest, ProviderError, RateLimited
-from agent_sessions import ARCHIVE, Candle, SessionGap, _schedule
+from agent_sessions import ARCHIVE, Candle, SessionGap
+from market_hours import cash_hours
 from agent_structure import Structure, mnq_structure
 from mock_agent_provider import ScriptedProvider
 from routers.prop_firms import PRESETS
@@ -190,7 +191,7 @@ def run_day(day: date, provider: DecisionProvider, record, *, rules, max_request
     """Trade one session, passing each decision and fill to record() as it happens."""
     if every not in (5, 15, 30) or min(contracts, max_contracts, max_requests) < 1 or commission < 0:
         raise ValueError("Expected decisions every 5, 15 or 30 minutes and positive limits")
-    window = _schedule(day.year).get(day)
+    window = cash_hours(day.year).get(day)
     if window is None:
         raise ValueError(f"Cash market closed on {day}")
     opened, closes = window
@@ -333,7 +334,7 @@ def scripted_replies(entries, day, every):
     Entries without a stop get one too far away to trigger.
     """
     script = dict(entry.split("=", 1) for entry in entries)
-    window = _schedule(day.year).get(day)
+    window = cash_hours(day.year).get(day)
     if window is None:
         raise ValueError(f"Cash market closed on {day}")
     opened, closes = window
