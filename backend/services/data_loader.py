@@ -48,7 +48,7 @@ _RESAMPLE_RULES: dict[str, str] = {
     "30min": "30min",
     "1h": "1h",
     "4h": "4h",
-    # "1d" and "1w" use session-aware groupby (see resample_ohlcv), not this map,
+    # "1d" and "1w" group by trading day (see resample_ohlcv), not this map,
     # but they're included so VALID_INTERVALS stays the single source of truth.
     "1d": "1D",
     "1w": "1W-MON"
@@ -220,17 +220,13 @@ def _slice_and_resample_frame(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
-    """Apply date slicing plus optional resampling in one place."""
+    """Build candles, then pick them by start time so a range never cuts one short."""
+    if interval != "1min" and not df.empty:
+        df = resample_ohlcv(df, interval)
     if start_date:
         df = df.loc[start_date:]
     if end_date:
         df = df.loc[:end_date]
-
-    if df.empty:
-        return df
-
-    if interval != "1min":
-        df = resample_ohlcv(df, interval)
 
     return df
 
@@ -322,11 +318,9 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     """Resample 1-minute OHLCV DataFrame to longer intervals up to weekly 
 
     Accepts aliases like `"1m"` or canonical strings like `"1min"` — both work fine.
-    Intraday intervals use pandas resample. Daily and weekly use session-aware groupby
-    instead because `resample("1D")` spans midnight-to-midnight, which drags in the
-    overnight session and gives you wrong OHLC for futures. Grouping by calendar date
-    fixes that. Incomplete bars at the head/tail (too few source 1-min bars) get dropped
-    so you don't end up with stub candles messing up your indicators.
+    Intraday intervals use pandas resample. Daily and weekly group by futures trading
+    day, which runs from 18:00 to 17:00 New York and is labeled with the date it ends
+    on. Weeks start on Monday's trading day. db.candle_start() is the SQL version.
     """
     interval = normalise_interval(interval)
 
@@ -342,42 +336,15 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     # The real speed bottleneck is my C++ kernel anyway this just keeps Python out of the way.   
     agg={k: v for k, v in agg_funcs.items() if k in df.columns}
 
-    #  Daily and weekly: session-aware groupby 
-    # constants.ts marks these as resampleRule: null because a plain
-    # pd.resample("1D") creates bars that span midnight→midnight, which
-    # includes the overnight session and gives wrong OHLC for futures.
-    # Grouping by calendar date instead respects RTH session boundaries.
     if interval in ("1d", "1w"):
-        min_bars = 30 if interval == "1d" else 100
-
-        if interval == "1d":
-            group_key = df.index.date   #Calendar date of each 1m bar
-        else:
-            group_key = df.index.tz_localize(None).to_series().dt.to_period("W").dt.start_time.values #ISO week start (Monday) for each bar
-        
-        grouped = df.groupby(group_key)
-        bar_counts = grouped["close"].count()
-
-        resampled_rows = []
-        for period, grp in grouped:
-            if bar_counts[period] < min_bars:
-                continue #drop incomplete sessions at head/tail
-            resampled_rows.append({
-                "date": pd.Timestamp(period, tz=df.index.tz),
-                "open": grp["open"].iloc[0] if "open" in grp else float("nan"),
-                "high": grp["high"].max() if "high" in grp else float("nan"),
-                "low": grp["low"].min()   if "low" in grp else float("nan"),
-                "close": grp["close"].iloc[-1] if "close"  in grp else float("nan"),
-                "volume": grp["volume"].sum()  if "volume" in grp else 0.0,
-            })
- 
-        if not resampled_rows:
-            return pd.DataFrame(columns=list(agg.keys()))
- 
-        out = pd.DataFrame(resampled_rows).set_index("date")
+        utc = df.index if df.index.tz is not None else df.index.tz_localize("UTC")
+        trading_day = (utc.tz_convert("America/New_York").tz_localize(None) + pd.Timedelta(hours=6)).normalize()
+        if interval == "1w":
+            trading_day -= pd.to_timedelta(trading_day.weekday, unit="D")
+        out = df.groupby(trading_day.tz_localize(df.index.tz)).agg(agg)
         out.index.name = "date"
-        return out[list(agg.keys())]
- 
+        return out.dropna(subset=["close"])
+
     # Intraday: standard pandas resample 
     rule = _RESAMPLE_RULES[interval]
     resampled = df.resample(rule).agg(agg)
@@ -488,9 +455,9 @@ def get_candles(
     """Fetch bars from a loaded dataset in Lightweight Charts expected format
  
     Returns a list of `{ time, open, high, low, close, volume }` dicts where `time`
-    is unix seconds, what the chart library wants, not ISO strings. Slices by
-    date first, then resamples on the fly if the requested interval is bigger than the
-    stored resolution, then applies `limit` to cap the response to the most recent N bars.
+    is unix seconds, what the chart library wants, not ISO strings. Resamples on the
+    fly if the requested interval is bigger than the stored resolution, slices by
+    candle start time, then applies `limit` to cap the response to the most recent N bars.
     Nothing gets stored, it's just a read + reshape.
     """
     dataset = get_dataset(dataset_id)
@@ -500,13 +467,7 @@ def get_candles(
     if interval:
         interval = normalise_interval(interval)
  
-    if start_date:
-        df = df.loc[start_date:]
-    if end_date:
-        df = df.loc[:end_date]
- 
-    if interval not in ("1min", None):
-        df = resample_ohlcv(df, interval)
+    df = _slice_and_resample_frame(df, interval or "1min", start_date, end_date)
  
     if limit is not None and limit > 0:
         df = df.tail(limit)

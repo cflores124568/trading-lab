@@ -26,6 +26,7 @@ from schemas import BacktestRequest, Strategy
 from services import data_loader, db
 from services.backtest_service import build_backtest_result
 from services.indicators import add_all_indicators
+from services.research_repo import list_research_bar_timestamps
 from services.strategy import generate_signals
 
 WINTER, SUMMER = date(2023, 1, 3), date(2023, 7, 5)
@@ -39,6 +40,22 @@ def archive_rows(day, first=time(9, 30), count=390):
         price = (100 if i < 15 else 102) * 10**9
         yield dict(ts_event=start + timedelta(minutes=i), open=price, high=price + 10**9,
                    low=price - 10**9, close=price, volume=i + 1, symbol="MNQ.c.0")
+
+
+def trading_days(*days):
+    """A few bars per trading day, including its first and last minute and midnight UTC."""
+    price = 100
+    for day in days:
+        evening = datetime.combine(day - timedelta(days=1), time(18))
+        for minutes in (0, 1, 59, 119, 120, 180, 930, 931, 1200, 1379):  # 18:00 to 16:59
+            price += 1
+            yield dict(ts_event=evening + timedelta(minutes=minutes), open=price * 10**9, high=(price + 2) * 10**9,
+                       low=(price - 2) * 10**9, close=(price + 1) * 10**9, volume=price, symbol="MNQ.c.0")
+
+
+# Two weeks around each 2023 clock change, plus an ordinary summer week.
+CLOCK_CHANGE_DAYS = [date(2023, month, day) for month, days in (
+    (3, (9, 10, 13, 14)), (7, (5, 6, 7, 10)), (11, (2, 3, 6, 7))) for day in days]
 
 
 def orb_signals(df):
@@ -135,11 +152,34 @@ class ArchiveClockTests(ArchiveCase):
         self.assertEqual(entry.tz_convert("America/New_York").time(), time(9, 46))
         self.assertIn(entry.timestamp(), [c["time"] for c in data_loader.get_candles(info["dataset_id"])])
 
-    def test_daily_and_weekly_bars_keep_the_utc_label(self):
-        for interval in ("1d", "1w"):
+    def test_daily_candles_run_from_6pm_to_5pm_new_york(self):
+        rows = list(trading_days(*CLOCK_CHANGE_DAYS))
+        self.write(*rows)
+        df, _, _ = data_loader._load_parquet_frame("MNQ", "1d")
+        self.assertEqual(list(df.index), [pd.Timestamp(day, tz="UTC") for day in CLOCK_CHANGE_DAYS])
+        for n, candle in enumerate(df.itertuples()):
+            day = rows[n * 10:n * 10 + 10]
+            self.assertEqual((candle.open, candle.close, candle.volume),
+                             (day[0]["open"] / 1e9, day[-1]["close"] / 1e9, sum(row["volume"] for row in day)))
+
+    def test_sunday_evening_starts_the_new_week(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        df, _, _ = data_loader._load_parquet_frame("MNQ", "1w")
+        weeks = ["2023-03-06", "2023-03-13", "2023-07-03", "2023-07-10", "2023-10-30", "2023-11-06"]
+        self.assertEqual(list(df.index), [pd.Timestamp(week, tz="UTC") for week in weeks])
+        self.assertEqual(df.volume.sum(), sum(row["volume"] for row in trading_days(*CLOCK_CHANGE_DAYS)))
+
+    def test_date_ranges_never_cut_a_candle_short(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        whole = self.load()
+        for interval in ("5min", "1h", "4h", "1d", "1w"):
+            every, _, _ = data_loader._load_parquet_frame("MNQ", interval)
+            start, end = every.index[1].isoformat(), every.index[-2].isoformat()
             with self.subTest(interval=interval):
-                df, _, _ = data_loader._load_parquet_frame("MNQ", interval)
-                self.assertEqual((str(df.index.tz), len(df)), ("UTC", 2))
+                df, _, _ = data_loader._load_parquet_frame("MNQ", interval, start_date=start, end_date=end)
+                pd.testing.assert_frame_equal(df, every.iloc[1:-1], check_freq=False)
+                candles = data_loader.get_candles(whole["dataset_id"], interval, start_date=start, end_date=end)
+                self.assertEqual([c["close"] for c in candles], list(df.close))
 
     def test_unsupported_archives_are_refused_by_every_reader(self):
         bar = next(archive_rows(WINTER))
@@ -617,6 +657,55 @@ class HypertableClockTests(DatabaseClockTests):
                 raise AssertionError("CI must run these tests on TimescaleDB")
             raise unittest.SkipTest("requires TimescaleDB")
         return (Path(migration.__file__).parent / "schema.sql").read_text()
+
+    def candles(self, interval, **dates):
+        df = db.get_ohlcv("MNQ", interval, **dates)
+        return df.rename_axis("date")
+
+    def test_database_and_archive_build_the_same_candles(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        for zone in self.dsn:
+            self.use(zone)
+            self.migrate()
+            for interval in ("1min", "5min", "1h", "4h", "1d", "1w"):
+                every, _, _ = data_loader._load_parquet_frame("MNQ", interval)
+                ranges = [(None, None), (every.index[1].isoformat(), every.index[-2].isoformat()),
+                          ("2023-03-10T15:07:00Z", "2023-11-03T15:07:00Z")]
+                if interval in ("1d", "1w"):
+                    ranges.append(("2023-03-10", "2023-11-06"))
+                for start, end in ranges:
+                    with self.subTest(zone=zone, interval=interval, start=start):
+                        expected, _, _ = data_loader._load_parquet_frame("MNQ", interval, start, end)
+                        pd.testing.assert_frame_equal(
+                            self.candles(interval, start_date=start, end_date=end), expected, check_freq=False)
+
+    def test_paper_replay_steps_through_the_same_whole_candles(self):
+        self.use("UTC")
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        self.migrate()
+        for interval in ("1min", "15min", "1d", "1w"):
+            every = self.candles(interval)
+            start, end = every.index[1].isoformat(), every.index[-2].isoformat()
+            with self.subTest(interval=interval):
+                seen, after = [], None
+                while bar := db.get_next_ohlcv_bar("MNQ", interval, after_time=after, start_date=start, end_date=end):
+                    after = bar["time"]
+                    seen.append(bar)
+                    # A restarted worker rebuilds its history up to the last candle it used.
+                    latest = self.candles(interval, start_date=start, end_date=after).iloc[-1]
+                    self.assertEqual((latest.close, latest.volume), (bar["close"], bar["volume"]))
+                self.assertEqual([pd.Timestamp(bar["time"]) for bar in seen], list(every.index[1:-1]))
+                self.assertEqual([bar["close"] for bar in seen], list(every.close[1:-1]))
+
+    def test_research_windows_list_the_candles_that_load(self):
+        self.use("UTC")
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        self.migrate()
+        start, end = pd.Timestamp("2023-03-10T15:07Z"), pd.Timestamp("2023-11-03T15:07Z")
+        for interval in ("1min", "1h", "1d", "1w"):
+            with self.subTest(interval=interval):
+                listed = list_research_bar_timestamps(symbol="MNQ", interval=interval, start_time=start, end_time=end)
+                self.assertEqual(listed, list(self.candles(interval, start_date=start.isoformat(), end_date=end.isoformat()).index))
 
     def test_bars_are_stored_in_monthly_chunks(self):
         self.use("UTC")

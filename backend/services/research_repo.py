@@ -33,27 +33,29 @@ def list_research_bar_timestamps(
     end_time: datetime,
 ) -> list[datetime]:
     """Read a bounded, ordered timestamp spine for deterministic partitioning."""
-    from services.db import _bucket, _conn
+    from services.db import _conn, candle_range, candle_start
 
     if interval == "1min":
         bars_sql = "SELECT ts FROM ohlcv_1m WHERE symbol = %s AND ts >= %s AND ts <= %s"
+        params = [symbol, start_time, end_time]
     else:
-        bucket = _bucket(interval)
+        where, having, range_params = candle_range(interval, start_time, end_time)
         bars_sql = (
-            f"SELECT time_bucket('{bucket}', ts) AS ts FROM ohlcv_1m "
-            "WHERE symbol = %s AND ts >= %s AND ts <= %s GROUP BY 1"
+            f"SELECT {candle_start(interval)} AS ts FROM ohlcv_1m "
+            f"WHERE symbol = %s {where} GROUP BY 1 {having}"
         )
+        params = [symbol, *range_params]
 
     with _conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(f"SELECT COUNT(*) FROM ({bars_sql}) AS research_bars", [symbol, start_time, end_time])
+            cur.execute(f"SELECT COUNT(*) FROM ({bars_sql}) AS research_bars", params)
             count = int(cur.fetchone()[0])
             if count > MAX_PARTITION_SOURCE_BARS:
                 raise ValueError(
                     f"Campaign window contains {count} bars; the Phase 4A limit is "
                     f"{MAX_PARTITION_SOURCE_BARS}. Use a smaller window or larger interval."
                 )
-            cur.execute(f"{bars_sql} ORDER BY ts", [symbol, start_time, end_time])
+            cur.execute(f"{bars_sql} ORDER BY ts", params)
             return [row[0] for row in cur.fetchall()]
 
 
