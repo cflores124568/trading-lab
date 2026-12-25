@@ -13,7 +13,8 @@ from agent_provider import (
     DecisionRequest, Model, ProviderError, ProviderReply, ProviderTimeout, RateLimited,
 )
 
-MODELS = ("sonnet", "haiku", "opus", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-6")
+MODELS = ("sonnet", "haiku", "opus", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-5-5",
+          "claude-opus-5-6")
 EFFORT = "medium"
 PROBE_PROMPT = ("Offline historical simulation. Use only the completed bars "
                 "provided. Return only JSON with action (buy, sell or hold) and a short reason.")
