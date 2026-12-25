@@ -47,6 +47,15 @@ and are labeled with the date it ends on. Sunday evening belongs to Monday and t
 the new week. The first and last daily candles can still be partial if the data
 itself starts or stops during that day.
 
+Larger candles can only be built from bars that fit whole inside them. A four-hour
+bar can hold prices from two trading days, so a dataset loaded at four hours cannot
+be turned into daily candles. The request is refused; load the data at the size you
+need instead.
+
+Daily and weekly runs made before this rule used midnight UTC. Their dates can now
+load different minutes, so repeat older runs and Alpha Lab campaigns before
+comparing them with new ones.
+
 ### Checking an older database
 
 Earlier versions of the import wrote New York times without an offset. What they

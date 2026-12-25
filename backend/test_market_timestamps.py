@@ -33,6 +33,9 @@ WINTER, SUMMER = date(2023, 1, 3), date(2023, 7, 5)
 OPENS = {WINTER: "2023-01-03T14:30:00", SUMMER: "2023-07-05T13:30:00"}
 
 
+INTERVALS = ("1min", "5min", "10min", "15min", "30min", "1h", "4h", "1d", "1w")
+
+
 def archive_rows(day, first=time(9, 30), count=390):
     """Flat for the 15-minute opening range, then a breakout."""
     start = datetime.combine(day, first)
@@ -180,6 +183,38 @@ class ArchiveClockTests(ArchiveCase):
                 pd.testing.assert_frame_equal(df, every.iloc[1:-1], check_freq=False)
                 candles = data_loader.get_candles(whole["dataset_id"], interval, start_date=start, end_date=end)
                 self.assertEqual([c["close"] for c in candles], list(df.close))
+
+    def test_larger_bars_become_the_same_candles_as_minutes_or_are_refused(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS), *archive_rows(date(2023, 7, 11)))
+        minutes = self.load()["dataset_id"]
+        # Built from its own bars, each of these would mix two candles.
+        refused = {("10min", "15min"), ("4h", "1d"), ("4h", "1w"), ("1w", "1d")}
+        for n, source in enumerate(INTERVALS):
+            stored = self.load(interval=source)["dataset_id"]
+            unnamed = self.load(interval=source)["dataset_id"]  # An uploaded CSV has no interval.
+            del data_loader._store()[unnamed]["info"]["interval"]
+            for m, target in enumerate(INTERVALS[1:], 1):
+                for dataset in (stored, unnamed):
+                    with self.subTest(source=source, target=target, named=dataset == stored):
+                        if (source, target) in refused or m < n:
+                            with self.assertRaisesRegex(ValueError, f"Load the data at {target}"):
+                                data_loader.get_candles(dataset, target)
+                        else:
+                            self.assertEqual(data_loader.get_candles(dataset, target), data_loader.get_candles(minutes, target))
+            # Backtest replay asks for no interval and gets the bars as stored.
+            self.assertEqual(data_loader.get_candles(stored), data_loader.get_candles(minutes, source))
+
+    def test_a_four_hour_bar_never_moves_the_next_session_into_today(self):
+        for day, utc_open in ((date(2023, 7, 11), 22), (date(2023, 1, 10), 23)):  # Summer and winter 18:00 opens.
+            with self.subTest(day=day):
+                close, reopen = datetime.combine(day, time(16, 59)), datetime.combine(day, time(18))
+                self.write(*({**next(archive_rows(day)), "ts_event": at, "close": price * 10**9, "high": 200 * 10**9}
+                             for at, price in ((close, 1), (reopen, 99), (reopen + timedelta(hours=2), 50))))
+                minutes, stored = self.load()["dataset_id"], self.load(interval="4h")["dataset_id"]
+                self.assertEqual(data_loader.get_dataset(minutes)["df"].index[1].hour, utc_open)
+                self.assertEqual([c["close"] for c in data_loader.get_candles(minutes, "1d")], [1, 50])
+                with self.assertRaisesRegex(ValueError, "Load the data at 1d"):
+                    data_loader.get_candles(stored, "1d", end_date=str(day))
 
     def test_unsupported_archives_are_refused_by_every_reader(self):
         bar = next(archive_rows(WINTER))

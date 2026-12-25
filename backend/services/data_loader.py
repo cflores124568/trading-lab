@@ -313,6 +313,44 @@ def _build_sample_frame(
     df.index.name = "date"
     return df
 
+def _trading_dates(index: pd.DatetimeIndex, interval: str) -> pd.DatetimeIndex:
+    """Label each moment with its futures trading day, or that week's Monday."""
+    utc = index if index.tz is not None else index.tz_localize("UTC")
+    trading_day = (utc.tz_convert("America/New_York").tz_localize(None) + pd.Timedelta(hours=6)).normalize()
+    if interval == "1w":
+        trading_day -= pd.to_timedelta(trading_day.weekday, unit="D")
+    return trading_day.tz_localize(index.tz)
+
+
+def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: str) -> None:
+    """Refuse to build candles from bars that would each belong to two of them.
+
+    A 4h bar can hold the end of one trading day and the start of the next, and
+    nothing can separate those prices again.
+    """
+    # Uploaded files don't say how long their bars are, so use the smallest gap.
+    if source:
+        length = pd.Timedelta("7D" if source == "1w" else _RESAMPLE_RULES[source])
+    else:
+        length = index.to_series().diff().min()
+    if pd.isna(length):
+        return
+    if length >= pd.Timedelta(days=1):  # Already labeled with a trading date.
+        fits = interval == "1w" or (interval == "1d" and length < pd.Timedelta(days=7))
+    else:
+        last_minute = index + length - pd.Timedelta(minutes=1)
+        if interval in ("1d", "1w"):
+            fits = _trading_dates(index, interval).equals(_trading_dates(last_minute, interval))
+        else:
+            rule = _RESAMPLE_RULES[interval]
+            fits = index.floor(rule).equals(last_minute.floor(rule))
+    if not fits:
+        raise ValueError(
+            f"These {source or 'uploaded'} bars can't be combined into {interval} candles without "
+            f"mixing prices from two of them. Load the data at {interval} instead."
+        )
+
+
 #OHLCV resampler
 def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     """Resample 1-minute OHLCV DataFrame to longer intervals up to weekly 
@@ -337,11 +375,7 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     agg={k: v for k, v in agg_funcs.items() if k in df.columns}
 
     if interval in ("1d", "1w"):
-        utc = df.index if df.index.tz is not None else df.index.tz_localize("UTC")
-        trading_day = (utc.tz_convert("America/New_York").tz_localize(None) + pd.Timedelta(hours=6)).normalize()
-        if interval == "1w":
-            trading_day -= pd.to_timedelta(trading_day.weekday, unit="D")
-        out = df.groupby(trading_day.tz_localize(df.index.tz)).agg(agg)
+        out = df.groupby(_trading_dates(df.index, interval)).agg(agg)
         out.index.name = "date"
         return out.dropna(subset=["close"])
 
@@ -458,6 +492,8 @@ def get_candles(
     is unix seconds, what the chart library wants, not ISO strings. Resamples on the
     fly if the requested interval is bigger than the stored resolution, slices by
     candle start time, then applies `limit` to cap the response to the most recent N bars.
+    `1min` means the bars as stored. Raises ValueError if the stored bars don't fit
+    whole into the requested candles.
     Nothing gets stored, it's just a read + reshape.
     """
     dataset = get_dataset(dataset_id)
@@ -467,6 +503,12 @@ def get_candles(
     if interval:
         interval = normalise_interval(interval)
  
+    if interval and interval != "1min":
+        source = _NORMALISE_INTERVAL.get(dataset["info"].get("interval"))
+        if interval == source:
+            interval = "1min"
+        else:
+            _require_whole_bars(df.index, source, interval)
     df = _slice_and_resample_frame(df, interval or "1min", start_date, end_date)
  
     if limit is not None and limit > 0:
