@@ -15,6 +15,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -22,14 +24,19 @@ import pyarrow.parquet as pq
 from agent_sessions import mnq_session
 from db import migrate_parquet_to_pg as migration
 import fetch_databento
+from routers.data import router as data_router
 from schemas import BacktestRequest, Strategy
 from services import data_loader, db
 from services.backtest_service import build_backtest_result
 from services.indicators import add_all_indicators
+from services.research_repo import list_research_bar_timestamps
 from services.strategy import generate_signals
 
 WINTER, SUMMER = date(2023, 1, 3), date(2023, 7, 5)
 OPENS = {WINTER: "2023-01-03T14:30:00", SUMMER: "2023-07-05T13:30:00"}
+
+
+INTERVALS = ("1min", "5min", "10min", "15min", "30min", "1h", "4h", "1d", "1w")
 
 
 def archive_rows(day, first=time(9, 30), count=390):
@@ -39,6 +46,22 @@ def archive_rows(day, first=time(9, 30), count=390):
         price = (100 if i < 15 else 102) * 10**9
         yield dict(ts_event=start + timedelta(minutes=i), open=price, high=price + 10**9,
                    low=price - 10**9, close=price, volume=i + 1, symbol="MNQ.c.0")
+
+
+def trading_days(*days):
+    """A few bars per trading day, including its first and last minute and midnight UTC."""
+    price = 100
+    for day in days:
+        evening = datetime.combine(day - timedelta(days=1), time(18))
+        for minutes in (0, 1, 59, 119, 120, 180, 930, 931, 1200, 1379):  # 18:00 to 16:59
+            price += 1
+            yield dict(ts_event=evening + timedelta(minutes=minutes), open=price * 10**9, high=(price + 2) * 10**9,
+                       low=(price - 2) * 10**9, close=(price + 1) * 10**9, volume=price, symbol="MNQ.c.0")
+
+
+# Two weeks around each 2023 clock change, plus an ordinary summer week.
+CLOCK_CHANGE_DAYS = [date(2023, month, day) for month, days in (
+    (3, (9, 10, 13, 14)), (7, (5, 6, 7, 10)), (11, (2, 3, 6, 7))) for day in days]
 
 
 def orb_signals(df):
@@ -135,17 +158,139 @@ class ArchiveClockTests(ArchiveCase):
         self.assertEqual(entry.tz_convert("America/New_York").time(), time(9, 46))
         self.assertIn(entry.timestamp(), [c["time"] for c in data_loader.get_candles(info["dataset_id"])])
 
-    def test_daily_and_weekly_bars_keep_the_utc_label(self):
-        for interval in ("1d", "1w"):
+    def test_daily_candles_run_from_6pm_to_5pm_new_york(self):
+        rows = list(trading_days(*CLOCK_CHANGE_DAYS))
+        self.write(*rows)
+        df, _, _ = data_loader._load_parquet_frame("MNQ", "1d")
+        self.assertEqual(list(df.index), [pd.Timestamp(day, tz="UTC") for day in CLOCK_CHANGE_DAYS])
+        for n, candle in enumerate(df.itertuples()):
+            day = rows[n * 10:n * 10 + 10]
+            self.assertEqual((candle.open, candle.close, candle.volume),
+                             (day[0]["open"] / 1e9, day[-1]["close"] / 1e9, sum(row["volume"] for row in day)))
+
+    def test_sunday_evening_starts_the_new_week(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        df, _, _ = data_loader._load_parquet_frame("MNQ", "1w")
+        weeks = ["2023-03-06", "2023-03-13", "2023-07-03", "2023-07-10", "2023-10-30", "2023-11-06"]
+        self.assertEqual(list(df.index), [pd.Timestamp(week, tz="UTC") for week in weeks])
+        self.assertEqual(df.volume.sum(), sum(row["volume"] for row in trading_days(*CLOCK_CHANGE_DAYS)))
+
+    def test_date_ranges_never_cut_a_candle_short(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        whole = self.load()
+        for interval in ("5min", "1h", "4h", "1d", "1w"):
+            every, _, _ = data_loader._load_parquet_frame("MNQ", interval)
+            start, end = every.index[1].isoformat(), every.index[-2].isoformat()
             with self.subTest(interval=interval):
-                df, _, _ = data_loader._load_parquet_frame("MNQ", interval)
-                self.assertEqual((str(df.index.tz), len(df)), ("UTC", 2))
+                df, _, _ = data_loader._load_parquet_frame("MNQ", interval, start_date=start, end_date=end)
+                pd.testing.assert_frame_equal(df, every.iloc[1:-1], check_freq=False)
+                candles = data_loader.get_candles(whole["dataset_id"], interval, start_date=start, end_date=end)
+                self.assertEqual([c["close"] for c in candles], list(df.close))
+
+    def test_larger_bars_become_the_same_candles_as_minutes_or_are_refused(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS), *archive_rows(date(2023, 7, 11)))
+        minutes = self.load()["dataset_id"]
+        # Built from its own bars, each of these would mix two candles.
+        refused = {("10min", "15min"), ("4h", "1d"), ("4h", "1w"), ("1w", "1d")}
+        for n, source in enumerate(INTERVALS):
+            stored = self.load(interval=source)["dataset_id"]
+            for m, target in enumerate(INTERVALS[1:], 1):
+                with self.subTest(source=source, target=target):
+                    if (source, target) in refused or m < n:
+                        with self.assertRaisesRegex(ValueError, f"Load the data at {target}"):
+                            data_loader.get_candles(stored, target)
+                    else:
+                        self.assertEqual(data_loader.get_candles(stored, target), data_loader.get_candles(minutes, target))
+            # Backtest replay asks for no interval and gets the bars as stored.
+            self.assertEqual(data_loader.get_candles(stored), data_loader.get_candles(minutes, source))
+
+    def test_a_four_hour_bar_never_moves_the_next_session_into_today(self):
+        for day, utc_open in ((date(2023, 7, 11), 22), (date(2023, 1, 10), 23)):  # Summer and winter 18:00 opens.
+            with self.subTest(day=day):
+                close, reopen = datetime.combine(day, time(16, 59)), datetime.combine(day, time(18))
+                self.write(*({**next(archive_rows(day)), "ts_event": at, "close": price * 10**9, "high": 200 * 10**9}
+                             for at, price in ((close, 1), (reopen, 99), (reopen + timedelta(hours=2), 50))))
+                minutes, stored = self.load()["dataset_id"], self.load(interval="4h")["dataset_id"]
+                self.assertEqual(data_loader.get_dataset(minutes)["df"].index[1].hour, utc_open)
+                self.assertEqual([c["close"] for c in data_loader.get_candles(minutes, "1d")], [1, 50])
+                with self.assertRaisesRegex(ValueError, "Load the data at 1d"):
+                    data_loader.get_candles(stored, "1d", end_date=str(day))
+
+    def upload(self, *times, interval=None):
+        rows = "".join(f"{at},1,1,1,1,1\n" for at in times)
+        with patch.object(data_loader, "_persist_dataset_info"):
+            info = data_loader.load_csv(f"date,open,high,low,close,volume\n{rows}".encode(), "test.csv", interval)
+        self.addCleanup(data_loader._store().pop, info["dataset_id"], None)
+        return info["dataset_id"]
+
+    def test_uploads_are_combined_only_when_their_bar_size_is_known(self):
+        # Gaps between rows say nothing about how long each bar is.
+        for source, target, times in (
+            ("4h", "1d", ["2023-07-11 20:00", "2023-07-12 20:00"]), ("4h", "1d", ["2023-01-10 20:00"]),
+            ("10m", "15m", ["2023-07-11 14:10"]), ("1w", "1d", ["2023-07-10"]),
+            # Bars that run a moment past the boundary, and a daily bar that isn't a trading date.
+            ("5m", "15m", ["2023-07-11 14:10:30"]), ("1m", "5m", ["2023-07-11 14:04:00.000001"]),
+            ("1h", "1d", ["2023-07-11 21:00:01"]), ("1h", "1d", ["2023-01-10 22:00:30"]),
+            ("1d", "1w", ["2023-07-09", "2023-07-10"]),
+        ):
+            for interval in (None, source):
+                with self.subTest(source=source, times=times, interval=interval):
+                    dataset = self.upload(*times, interval=interval)
+                    self.assertEqual(len(data_loader.get_candles(dataset)), len(times))
+                    with self.assertRaisesRegex(ValueError, "mixing prices" if interval else "bar size"):
+                        data_loader.get_candles(dataset, target)
+        for source, target, times, bars in (
+            ("5m", "5m", ["2023-07-11 14:00", "2023-07-11 14:10"], 2),  # The 14:05 bar is missing.
+            ("5m", "15m", ["2023-07-11 14:00", "2023-07-11 14:10"], 1),
+            ("1m", "1d", ["2023-07-11 21:59", "2023-07-11 22:00"], 2),
+            ("5m", "15m", ["2023-07-11 14:09:30"], 1),
+            ("1h", "1d", ["2023-07-11 20:59:59"], 1),
+            ("1d", "1w", ["2023-07-10", "2023-07-12"], 1),
+        ):
+            with self.subTest(source=source, target=target):
+                self.assertEqual(len(data_loader.get_candles(self.upload(*times, interval=source), target)), bars)
+        with self.assertRaisesRegex(ValueError, "closer together"):
+            self.upload("2023-07-11 14:00", "2023-07-11 14:05", interval="4h")
+        with self.assertRaisesRegex(ValueError, "interval"):
+            self.upload("2023-07-11 14:00", interval="7m")
+
+    def test_uploads_with_an_offset_build_the_same_candles_as_utc(self):
+        starts = pd.date_range("2023-03-10 14:00", "2023-03-13 03:59", freq="1min", tz="UTC")[::7]
+        zones = {name: [at.isoformat() for at in starts.tz_convert(name)]
+                 for name in ("UTC", "Etc/GMT+5", "Asia/Kathmandu", "America/New_York")}  # The last changes offset.
+        zones["none"] = [at.isoformat() for at in starts.tz_localize(None)]
+        whole = {name: self.upload(*times, interval="1m") for name, times in zones.items()}
+        for interval in INTERVALS:
+            expected = data_loader.get_candles(whole["UTC"], interval)
+            for name, dataset in whole.items():
+                with self.subTest(interval=interval, zone=name):
+                    self.assertEqual(data_loader.get_candles(dataset, interval), expected)
+        self.assertEqual([c["time"] % 14400 for c in data_loader.get_candles(whole["Asia/Kathmandu"], "4h")][0], 0)
+        with self.assertRaisesRegex(ValueError, "mixing prices"):
+            data_loader.get_candles(self.upload("2023-01-10 18:30-05:00", interval="1h"), "4h")
+        monday, = data_loader.get_candles(self.upload("2023-07-09 18:00-04:00", interval="1d"), "1w")
+        self.assertEqual(monday["time"], pd.Timestamp("2023-07-10", tz="UTC").timestamp())
+
+    def test_upload_route_keeps_the_stated_bar_size(self):
+        app = FastAPI()
+        app.include_router(data_router)
+        client, body = TestClient(app), b"date,open,high,low,close,volume\n2023-07-11 14:00,1,1,1,1,1\n"
+        for query, interval in (("", None), ("?interval=4h", "4h")):
+            with patch.object(data_loader, "_persist_dataset_info"):
+                response = client.post("/upload" + query, files={"file": ("test.csv", body)})
+            self.assertEqual(response.status_code, 200, response.text)
+            dataset = response.json()["dataset_id"]
+            self.addCleanup(data_loader._store().pop, dataset, None)
+            self.assertEqual(data_loader._store()[dataset]["info"].get("interval"), interval)
+            self.assertEqual(client.get(f"/{dataset}/candles").status_code, 200)
+            self.assertEqual(client.get(f"/{dataset}/candles?interval=5min").status_code, 400)
 
     def test_unsupported_archives_are_refused_by_every_reader(self):
         bar = next(archive_rows(WINTER))
         no_name = {("date" if k == "ts_event" else k): v for k, v in bar.items()}
         for rows in ([no_name], [{**bar, "ts_event": "2023-01-03 09:30"}],
-                     [{**bar, "ts_event": datetime(2023, 3, 12, 2, 30)}], [{**bar, "ts_event": datetime(2023, 11, 5, 1, 30)}]):
+                     [{**bar, "ts_event": datetime(2023, 3, 12, 2, 30)}], [{**bar, "ts_event": datetime(2023, 11, 5, 1, 30)}],
+                     [{**bar, "ts_event": datetime(2023, 7, 11, 10, 4, 30)}]):
             self.write(*rows)
             for name, read in (("loader", lambda: data_loader._load_parquet_frame("MNQ")),
                                ("import", lambda: migration.load_parquet(self.path, "MNQ"))):
@@ -617,6 +762,55 @@ class HypertableClockTests(DatabaseClockTests):
                 raise AssertionError("CI must run these tests on TimescaleDB")
             raise unittest.SkipTest("requires TimescaleDB")
         return (Path(migration.__file__).parent / "schema.sql").read_text()
+
+    def candles(self, interval, **dates):
+        df = db.get_ohlcv("MNQ", interval, **dates)
+        return df.rename_axis("date")
+
+    def test_database_and_archive_build_the_same_candles(self):
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        for zone in self.dsn:
+            self.use(zone)
+            self.migrate()
+            for interval in ("1min", "5min", "1h", "4h", "1d", "1w"):
+                every, _, _ = data_loader._load_parquet_frame("MNQ", interval)
+                ranges = [(None, None), (every.index[1].isoformat(), every.index[-2].isoformat()),
+                          ("2023-03-10T15:07:00Z", "2023-11-03T15:07:00Z")]
+                if interval in ("1d", "1w"):
+                    ranges.append(("2023-03-10", "2023-11-06"))
+                for start, end in ranges:
+                    with self.subTest(zone=zone, interval=interval, start=start):
+                        expected, _, _ = data_loader._load_parquet_frame("MNQ", interval, start, end)
+                        pd.testing.assert_frame_equal(
+                            self.candles(interval, start_date=start, end_date=end), expected, check_freq=False)
+
+    def test_paper_replay_steps_through_the_same_whole_candles(self):
+        self.use("UTC")
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        self.migrate()
+        for interval in ("1min", "15min", "1d", "1w"):
+            every = self.candles(interval)
+            start, end = every.index[1].isoformat(), every.index[-2].isoformat()
+            with self.subTest(interval=interval):
+                seen, after = [], None
+                while bar := db.get_next_ohlcv_bar("MNQ", interval, after_time=after, start_date=start, end_date=end):
+                    after = bar["time"]
+                    seen.append(bar)
+                    # A restarted worker rebuilds its history up to the last candle it used.
+                    latest = self.candles(interval, start_date=start, end_date=after).iloc[-1]
+                    self.assertEqual((latest.close, latest.volume), (bar["close"], bar["volume"]))
+                self.assertEqual([pd.Timestamp(bar["time"]) for bar in seen], list(every.index[1:-1]))
+                self.assertEqual([bar["close"] for bar in seen], list(every.close[1:-1]))
+
+    def test_research_windows_list_the_candles_that_load(self):
+        self.use("UTC")
+        self.write(*trading_days(*CLOCK_CHANGE_DAYS))
+        self.migrate()
+        start, end = pd.Timestamp("2023-03-10T15:07Z"), pd.Timestamp("2023-11-03T15:07Z")
+        for interval in ("1min", "1h", "1d", "1w"):
+            with self.subTest(interval=interval):
+                listed = list_research_bar_timestamps(symbol="MNQ", interval=interval, start_time=start, end_time=end)
+                self.assertEqual(listed, list(self.candles(interval, start_date=start.isoformat(), end_date=end.isoformat()).index))
 
     def test_bars_are_stored_in_monthly_chunks(self):
         self.use("UTC")

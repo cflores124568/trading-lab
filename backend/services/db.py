@@ -208,6 +208,49 @@ def _bucket(interval: str) -> str:
     return b
 
 
+def candle_start(interval: str) -> str:
+    """Return the SQL that maps a one-minute bar to the start of its candle.
+
+    Futures trading days run from 18:00 to 17:00 New York, so a daily candle is
+    labeled with the date it ends on, at midnight UTC. Weeks start on Monday's
+    trading day, which opens on Sunday evening.
+    """
+    bucket = _bucket(interval)
+    if interval in ("1d", "1w"):
+        unit = "day" if interval == "1d" else "week"
+        trading_day = "(ts AT TIME ZONE 'America/New_York') + INTERVAL '6 hours'"
+        return f"date_trunc('{unit}', {trading_day}) AT TIME ZONE 'UTC'"
+    return f"time_bucket('{bucket}', ts)"
+
+
+def candle_range(interval: str, start=None, end=None, after=None) -> tuple[str, str, list]:
+    """Return WHERE and HAVING conditions that pick whole candles by start time.
+
+    A range that cut raw bars instead would shorten its last candle to a minute
+    whenever the end is a candle's own start time. WHERE only narrows the scan.
+    """
+    start_sql, bucket = candle_start(interval), _bucket(interval)
+    # Daily and weekly candles open the evening before their label.
+    early = "1 day" if interval in ("1d", "1w") else "0"
+    where, having, where_params, having_params = [], [], [], []
+    for value, compare in ((start, ">="), (after, ">")):
+        if value:
+            where.append(f"ts >= %s::timestamptz - INTERVAL '{early}'")
+            having.append(f"{start_sql} {compare} %s::timestamptz")
+            where_params.append(value)
+            having_params.append(value)
+    if end:
+        where.append(f"ts < %s::timestamptz + INTERVAL '{bucket}'")
+        having.append(f"{start_sql} <= %s::timestamptz")
+        where_params.append(end)
+        having_params.append(end)
+    return (
+        "".join(f" AND {condition}" for condition in where),
+        "HAVING " + " AND ".join(having) if having else "",
+        where_params + having_params,
+    )
+
+
 # ── Public query helpers ──────────────────────────────────────────────────────
 def get_ohlcv(
     symbol: str,
@@ -218,44 +261,37 @@ def get_ohlcv(
 ) -> pd.DataFrame:
     """Fetch OHLCV bars for a symbol from TimescaleDB.
 
-    For 1min it reads straight from ohlcv_1m. For everything else it uses
-    time_bucket() to aggregate on the fly — much faster and lighter than
-    doing it in pandas.
+    For 1min it reads straight from ohlcv_1m. For everything else it
+    aggregates in SQL — much faster and lighter than doing it in pandas. Dates
+    pick candles by their start time, and every candle is whole.
 
     Returns a DataFrame with DatetimeIndex named 'ts' and columns
     [open, high, low, close, volume].
     """
-    bucket = _bucket(interval)
-
-    params: list = [symbol]
-    date_filter = ""
-    if start_date:
-        params.append(start_date)
-        date_filter += " AND ts >= %s"
-    if end_date:
-        params.append(end_date)
-        date_filter += " AND ts <= %s"
-
-    limit_clause = ""
-    if limit:
-        params.append(limit)
-        limit_clause = "LIMIT %s"
-
     if interval == "1min":
         # Direct read — no aggregation needed
+        params: list = [symbol]
+        date_filter = ""
+        if start_date:
+            params.append(start_date)
+            date_filter += " AND ts >= %s"
+        if end_date:
+            params.append(end_date)
+            date_filter += " AND ts <= %s"
         sql = f"""
             SELECT ts, open, high, low, close, volume
             FROM ohlcv_1m
             WHERE symbol = %s
             {date_filter}
             ORDER BY ts
-            {limit_clause}
         """
     else:
         # Aggregate on the DB side — this is the big win
+        where, having, range_params = candle_range(interval, start_date, end_date)
+        params = [symbol, *range_params]
         sql = f"""
             SELECT
-                time_bucket('{bucket}', ts) AS ts,
+                {candle_start(interval)} AS ts,
                 first(open, ts) AS open,
                 max(high) AS high,
                 min(low) AS low,
@@ -263,11 +299,15 @@ def get_ohlcv(
                 sum(volume) AS volume
             FROM ohlcv_1m
             WHERE symbol = %s
-            {date_filter}
+            {where}
             GROUP BY 1
+            {having}
             ORDER BY 1
-            {limit_clause}
         """
+
+    if limit:
+        params.append(limit)
+        sql += " LIMIT %s"
 
     df = _read_sql(sql, params=params, parse_dates=["ts"])
 
@@ -297,8 +337,6 @@ def get_next_ohlcv_bar(
     optional start/end bounds and returns one normalized dict, or `None` when
     the window is exhausted.
     """
-    bucket = _bucket(interval)
-
     if interval == "1min":
         params: list[Any] = [symbol]
         filters = []
@@ -326,45 +364,22 @@ def get_next_ohlcv_bar(
         """
         df = _read_sql(sql, params=params, parse_dates=["ts"])
     else:
-        params = [symbol]
-        raw_end_filter = ""
-        if end_date:
-            raw_end_filter = " AND ts <= %s"
-            params.append(end_date)
-
-        output_filters = []
-        if start_date:
-            output_filters.append("ts >= %s")
-            params.append(start_date)
-        if end_date:
-            output_filters.append("ts <= %s")
-            params.append(end_date)
-        if after_time:
-            output_filters.append("ts > %s")
-            params.append(after_time)
-
-        output_where = ""
-        if output_filters:
-            output_where = "WHERE " + " AND ".join(output_filters)
-
+        where, having, range_params = candle_range(interval, start_date, end_date, after_time)
+        params = [symbol, *range_params]
         sql = f"""
-            WITH aggregated AS (
-                SELECT
-                    time_bucket('{bucket}', ts) AS ts,
-                    first(open, ts) AS open,
-                    max(high) AS high,
-                    min(low) AS low,
-                    last(close, ts) AS close,
-                    sum(volume) AS volume
-                FROM ohlcv_1m
-                WHERE symbol = %s
-                {raw_end_filter}
-                GROUP BY 1
-            )
-            SELECT ts, open, high, low, close, volume
-            FROM aggregated
-            {output_where}
-            ORDER BY ts
+            SELECT
+                {candle_start(interval)} AS ts,
+                first(open, ts) AS open,
+                max(high) AS high,
+                min(low) AS low,
+                last(close, ts) AS close,
+                sum(volume) AS volume
+            FROM ohlcv_1m
+            WHERE symbol = %s
+            {where}
+            GROUP BY 1
+            {having}
+            ORDER BY 1
             LIMIT 1
         """
         df = _read_sql(sql, params=params, parse_dates=["ts"])

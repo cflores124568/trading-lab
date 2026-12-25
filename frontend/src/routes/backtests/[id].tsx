@@ -60,7 +60,7 @@ import {
   type PayoutEstimate,
   type TradeAnalyticsSummary,
 } from "../../services/backtestAnalytics";
-import { formatTradeLabel } from "../../services/tradeFormatting";
+import { formatCandleTime, formatTradeLabel } from "../../services/tradeFormatting";
 import { CircleCheck, CircleX, TriangleAlert } from "lucide-solid";
 import AppShell from "../../components/AppShell";
 import WorkspaceLaunchControl from "../../components/workspace/WorkspaceLaunchControl";
@@ -1281,7 +1281,7 @@ export default function BacktestDetail() {
 
   const currentTimeLabel = createMemo(() => {
     const candle = currentCandle();
-    return candle ? new Date(Number(candle.time) * 1000).toLocaleString() : "No candle";
+    return candle ? formatCandleTime(candles() ?? [], Number(candle.time)) : "No candle";
   });
 
   const currentPriceLabel = createMemo(() => {

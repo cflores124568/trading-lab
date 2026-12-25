@@ -1,3 +1,4 @@
+import { formatCandleTime } from "../services/tradeFormatting";
 import { barSeconds, candleAt, overlappingBars, type ChartLinks } from "../services/chartLinks";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import {
@@ -106,7 +107,7 @@ function formatVolume(value: number): string {
   });
 }
 
-function formatLegendTime(time: Time | undefined): string {
+function formatLegendTime(candles: Candle[], time: Time | undefined): string {
   if (time === undefined) {
     return "Latest";
   }
@@ -116,7 +117,7 @@ function formatLegendTime(time: Time | undefined): string {
     return "Latest";
   }
 
-  return new Date(timestamp * 1000).toLocaleString(undefined, {
+  return formatCandleTime(candles, timestamp, {
     month: "2-digit",
     day: "2-digit",
     hour: "numeric",
@@ -1227,7 +1228,7 @@ export default function PriceChart(props: Props) {
               {hoveredTime() ? "Hover" : "Latest"}
             </span>
             <span class="app-data text-[10px] text-stone-500">
-              {formatLegendTime(activeCandle()?.time)}
+              {formatLegendTime(sanitizedCandles(), activeCandle()?.time)}
             </span>
           </div>
 

@@ -8080,6 +8080,24 @@
     "/api/data/upload": {
       "post": {
         "operationId": "upload_csv_api_data_upload_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "interval",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Interval"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "multipart/form-data": {

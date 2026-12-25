@@ -48,7 +48,7 @@ _RESAMPLE_RULES: dict[str, str] = {
     "30min": "30min",
     "1h": "1h",
     "4h": "4h",
-    # "1d" and "1w" use session-aware groupby (see resample_ohlcv), not this map,
+    # "1d" and "1w" group by trading day (see resample_ohlcv), not this map,
     # but they're included so VALID_INTERVALS stays the single source of truth.
     "1d": "1D",
     "1w": "1W-MON"
@@ -217,20 +217,17 @@ def _normalise_loaded_frame(df: pd.DataFrame) -> pd.DataFrame:
 def _slice_and_resample_frame(
     df: pd.DataFrame,
     interval: str,
+    source: str | None,
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
-    """Apply date slicing plus optional resampling in one place."""
+    """Build candles, then pick them by start time so a range never cuts one short."""
+    if interval not in ("1min", source) and not df.empty:
+        df = resample_ohlcv(df, interval, source)
     if start_date:
         df = df.loc[start_date:]
     if end_date:
         df = df.loc[:end_date]
-
-    if df.empty:
-        return df
-
-    if interval != "1min":
-        df = resample_ohlcv(df, interval)
 
     return df
 
@@ -259,7 +256,7 @@ def _load_parquet_frame(
     interval = normalise_interval(interval)
     df = pd.read_parquet(path)
     df = _normalise_loaded_frame(df)
-    df = _slice_and_resample_frame(df, interval, start_date=start_date, end_date=end_date)
+    df = _slice_and_resample_frame(df, interval, "1min", start_date=start_date, end_date=end_date)
 
     if df.empty:
         raise ValueError(
@@ -317,18 +314,65 @@ def _build_sample_frame(
     df.index.name = "date"
     return df
 
+def _bar_length(interval: str) -> pd.Timedelta:
+    return pd.Timedelta("7D" if interval == "1w" else _RESAMPLE_RULES[interval])
+
+
+def _trading_dates(index: pd.DatetimeIndex, interval: str) -> pd.DatetimeIndex:
+    """Label each moment with its futures trading day, or that week's Monday."""
+    utc = index if index.tz is not None else index.tz_localize("UTC")
+    trading_day = (utc.tz_convert("America/New_York").tz_localize(None) + pd.Timedelta(hours=6)).normalize()
+    if interval == "1w":
+        trading_day -= pd.to_timedelta(trading_day.weekday, unit="D")
+    return trading_day.tz_localize(index.tz)
+
+
+def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: str) -> None:
+    """Refuse to build candles from bars that would each belong to two of them.
+
+    A 4h bar can hold the end of one trading day and the start of the next, and
+    nothing can separate those prices again.
+    """
+    # Never guess from the gaps between bars: missing bars make them look longer.
+    if source is None:
+        raise ValueError(
+            f"This dataset doesn't say its bar size, so it can't be combined into {interval} candles. "
+            "Upload it again with an interval, or request it as stored."
+        )
+    if source in ("1d", "1w"):
+        # Weekend dates mean calendar days, where Sunday holds Monday's open.
+        fits = (source, interval) == ("1d", "1w") and (_trading_dates(index, "1d").weekday < 5).all()
+    else:
+        start = index.as_unit("ns")
+        end = start + _bar_length(source) - pd.Timedelta(1, "ns")  # Bars can start mid-minute.
+        if interval in ("1d", "1w"):
+            fits = _trading_dates(start, interval).equals(_trading_dates(end, interval))
+        else:
+            rule = _RESAMPLE_RULES[interval]
+            fits = start.floor(rule).equals(end.floor(rule))
+    if not fits:
+        raise ValueError(
+            f"These {source} bars can't be combined into {interval} candles without "
+            f"mixing prices from two of them. Load the data at {interval} instead."
+        )
+
+
 #OHLCV resampler
-def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
-    """Resample 1-minute OHLCV DataFrame to longer intervals up to weekly 
+def resample_ohlcv(df: pd.DataFrame, interval: str, source: str | None) -> pd.DataFrame:
+    """Resample OHLCV bars of size `source` to longer intervals up to weekly
+
+    Raises ValueError if any bar would belong to two candles. Candles are always
+    cut in UTC, whatever timezone the bars carry.
 
     Accepts aliases like `"1m"` or canonical strings like `"1min"` — both work fine.
-    Intraday intervals use pandas resample. Daily and weekly use session-aware groupby
-    instead because `resample("1D")` spans midnight-to-midnight, which drags in the
-    overnight session and gives you wrong OHLC for futures. Grouping by calendar date
-    fixes that. Incomplete bars at the head/tail (too few source 1-min bars) get dropped
-    so you don't end up with stub candles messing up your indicators.
+    Intraday intervals use pandas resample. Daily and weekly group by futures trading
+    day, which runs from 18:00 to 17:00 New York and is labeled with the date it ends
+    on. Weeks start on Monday's trading day. db.candle_start() is the SQL version.
     """
     interval = normalise_interval(interval)
+    if df.index.tz is not None:
+        df = df.tz_convert("UTC")
+    _require_whole_bars(df.index, source, interval)
 
     agg_funcs: dict[str, str] = {
         "open": "first",
@@ -342,42 +386,11 @@ def resample_ohlcv(df: pd.DataFrame, interval: str) -> pd.DataFrame:
     # The real speed bottleneck is my C++ kernel anyway this just keeps Python out of the way.   
     agg={k: v for k, v in agg_funcs.items() if k in df.columns}
 
-    #  Daily and weekly: session-aware groupby 
-    # constants.ts marks these as resampleRule: null because a plain
-    # pd.resample("1D") creates bars that span midnight→midnight, which
-    # includes the overnight session and gives wrong OHLC for futures.
-    # Grouping by calendar date instead respects RTH session boundaries.
     if interval in ("1d", "1w"):
-        min_bars = 30 if interval == "1d" else 100
-
-        if interval == "1d":
-            group_key = df.index.date   #Calendar date of each 1m bar
-        else:
-            group_key = df.index.tz_localize(None).to_series().dt.to_period("W").dt.start_time.values #ISO week start (Monday) for each bar
-        
-        grouped = df.groupby(group_key)
-        bar_counts = grouped["close"].count()
-
-        resampled_rows = []
-        for period, grp in grouped:
-            if bar_counts[period] < min_bars:
-                continue #drop incomplete sessions at head/tail
-            resampled_rows.append({
-                "date": pd.Timestamp(period, tz=df.index.tz),
-                "open": grp["open"].iloc[0] if "open" in grp else float("nan"),
-                "high": grp["high"].max() if "high" in grp else float("nan"),
-                "low": grp["low"].min()   if "low" in grp else float("nan"),
-                "close": grp["close"].iloc[-1] if "close"  in grp else float("nan"),
-                "volume": grp["volume"].sum()  if "volume" in grp else 0.0,
-            })
- 
-        if not resampled_rows:
-            return pd.DataFrame(columns=list(agg.keys()))
- 
-        out = pd.DataFrame(resampled_rows).set_index("date")
+        out = df.groupby(_trading_dates(df.index, interval)).agg(agg)
         out.index.name = "date"
-        return out[list(agg.keys())]
- 
+        return out.dropna(subset=["close"])
+
     # Intraday: standard pandas resample 
     rule = _RESAMPLE_RULES[interval]
     resampled = df.resample(rule).agg(agg)
@@ -488,9 +501,11 @@ def get_candles(
     """Fetch bars from a loaded dataset in Lightweight Charts expected format
  
     Returns a list of `{ time, open, high, low, close, volume }` dicts where `time`
-    is unix seconds, what the chart library wants, not ISO strings. Slices by
-    date first, then resamples on the fly if the requested interval is bigger than the
-    stored resolution, then applies `limit` to cap the response to the most recent N bars.
+    is unix seconds, what the chart library wants, not ISO strings. Resamples on the
+    fly if the requested interval is bigger than the stored resolution, slices by
+    candle start time, then applies `limit` to cap the response to the most recent N bars.
+    `1min` means the bars as stored. Raises ValueError if the stored bars don't fit
+    whole into the requested candles.
     Nothing gets stored, it's just a read + reshape.
     """
     dataset = get_dataset(dataset_id)
@@ -500,13 +515,8 @@ def get_candles(
     if interval:
         interval = normalise_interval(interval)
  
-    if start_date:
-        df = df.loc[start_date:]
-    if end_date:
-        df = df.loc[:end_date]
- 
-    if interval not in ("1min", None):
-        df = resample_ohlcv(df, interval)
+    source = _NORMALISE_INTERVAL.get(dataset.get("info", {}).get("interval"))
+    df = _slice_and_resample_frame(df, interval or "1min", source, start_date, end_date)
  
     if limit is not None and limit > 0:
         df = df.tail(limit)
@@ -609,15 +619,18 @@ def fetch_yfinance_intraday_cached(
     _yfinance_cache[cache_key] = (time.monotonic(), df, metadata)
     return df.copy(), dict(metadata)
 
-def load_csv(file_bytes: bytes, name: str) -> dict:
+def load_csv(file_bytes: bytes, name: str, interval: str | None = None) -> dict:
     """Parse raw CSV bytes into a validated OHLCV dataset and register it in the store.
  
     Handles messy real-world CSVs — trims column names, coerces dates and numerics with
     `errors='coerce'` so bad rows fail loudly with a count instead of silently dropping.
     Also checks for high < low and negative volume since those will silently destroy
     backtest results if they slip through. Returns the same DatasetInfo dict shape as
-    every other loader.
+    every other loader. `interval` is the size of each bar; without it the bars can be
+    read as stored but not combined into larger candles.
     """
+    if interval:
+        interval = normalise_interval(interval)
     if not file_bytes:
         raise ValueError("File is empty.")
     if not name or not name.strip():
@@ -656,7 +669,10 @@ def load_csv(file_bytes: bytes, name: str) -> dict:
 
     #errors='coerce' turns unparseable dates into NaT, so we can count bad rows 
     time_col = "date" if "date" in df.columns else "datetime"
-    df[time_col] = pd.to_datetime(df[time_col], errors='coerce')
+    # Times with an offset become UTC, even if the offset changes partway through.
+    # Times without one already mean UTC.
+    has_offset = not pd.api.types.is_datetime64_dtype(df[time_col])
+    df[time_col] = pd.to_datetime(df[time_col], errors='coerce', utc=has_offset)
 
     invalid_dates = df[time_col].isna().sum()
     if invalid_dates == len(df):
@@ -698,7 +714,10 @@ def load_csv(file_bytes: bytes, name: str) -> dict:
             "Each row must have a unique timestamp."
         )
     
-    return _store_dataset(df, name=name, source="csv")
+    if interval and (df.index.to_series().diff() < _bar_length(interval)).any():
+        raise ValueError(f"Some rows are closer together than {interval}, so they can't be {interval} bars.")
+
+    return _store_dataset(df, name=name, source="csv", interval=interval)
 
 def generate_sample_data(
     name: str = "NQ_sample_1min",
