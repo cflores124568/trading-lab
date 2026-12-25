@@ -23,7 +23,9 @@ the same candle the same way.
 - Check older databases, repair any shifted data and repeat the runs that used it.
 - [Daily and weekly candles](docs/SESSION_STRATEGIES.md#stored-bar-times) now follow
   the 18:00 New York trading day, and date ranges never cut a candle short.
-- Handle overnight sessions, holidays and early closes.
+- [Opening range and VWAP entries](docs/SESSION_STRATEGIES.md#session-contract) now
+  skip stock market holidays and stop at early closes.
+- Support sessions that run overnight.
 - Tell a scheduled market break apart from missing data.
 
 ## In progress: AI trader

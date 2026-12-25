@@ -16,6 +16,11 @@ catalog; the agentic hypothesis allowlist is unchanged.
 - Timestamps label bar starts. These strategies accept whole-minute intraday
   bars of at most one hour, aligned with the configured session start.
   Daily/weekly bars are unsupported.
+- [New York stock market hours](../backend/market_hours.py) decide each day's
+  session, as in AI replay. There are no entries on stock market holidays, even
+  though futures trade for part of most of them. On an early close, usually 13:00,
+  the session ends then. This applies to every symbol, including gold. A custom
+  session that never touches 09:30–16:00 keeps its own hours.
 - New entries are restricted to bars fully inside the session whose close
   precedes the entry cutoff. No new signal is sent on the final session bar.
   Each completed-bar signal fills at the next available bar's open using the
@@ -57,7 +62,8 @@ dated by the trading day they end on; rows dated on a weekend can't form weeks.
 
 Daily and weekly runs made before this rule used midnight UTC. Their dates can now
 load different minutes, so repeat older runs and Alpha Lab campaigns before
-comparing them with new ones.
+comparing them with new ones. The same goes for ORB and VWAP runs that include
+holidays or early closes, which used to allow entries until 16:00.
 
 ### Checking an older database
 
@@ -135,8 +141,7 @@ reads the archive as New York time and was not.
 
 ### Still open
 
-The session strategies use fixed hours and do not know about holidays or early
-closes. Four-hour candles are aligned to UTC, so one of them spans the daily break.
+Nothing yet tells a scheduled market break apart from missing data. Four-hour candles are aligned to UTC, so one of them spans the daily break.
 
 ## ORB (`orb`)
 
