@@ -12,6 +12,7 @@ and equity curves, down to the float. If this fails after touching
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -21,8 +22,10 @@ sys.path.insert(0, os.path.dirname(__file__))
 from services.backtest_engine import (
     _CPP_AVAILABLE,
     _CPP_BATCH_AVAILABLE,
+    _CPP_CLOSE_ONLY,
     _run_cpp,
     _run_python,
+    run_backtest,
     run_backtest_batch,
 )
 
@@ -356,6 +359,45 @@ class BatchParityTests(unittest.TestCase):
                 for field in ("quantity", "pnl", "initial_risk", "risk_budget", "r_multiple", "risk_exceeded"):
                     self.assertEqual(batch_trade[field], py_trade[field], f"trade field '{field}' drifted")
             self.assertEqual(batch[run_index]["equity_curve"], oracle["equity_curve"])
+
+
+class CloseOnlySignalTests(unittest.TestCase):
+    """A signal of 2 or -2 closes the opposite position and never opens one."""
+
+    def frame(self):
+        df = _random_walk_bars()
+        weaken = np.random.RandomState(5).rand(N_BARS) < 0.4
+        return df.assign(signal=np.where(weaken, df["signal"] * 2, df["signal"]))
+
+    def test_close_only_signals_never_open_a_position(self):
+        df = self.frame()
+        opened = df.index[1:][df["signal"].abs().to_numpy()[:-1] == 1]
+        trades = _run_python(df, 100_000.0, 1, 5.0, TICK, 12.5, 1.0, None, None, "bar", 1, 12, 1)["trades"]
+        self.assertTrue({t["entry_time"] for t in trades} <= {at.isoformat() for at in opened})
+        weak = {at.isoformat() for at in df.index[1:][df["signal"].abs().to_numpy()[:-1] == 2]}
+        self.assertTrue(weak & {t["exit_time"] for t in trades if t["exit_reason"] == "signal_flip"})
+
+    @unittest.skipUnless(_CPP_CLOSE_ONLY, "compiled kernel predates close-only signals")
+    def test_kernel_matches_python_oracle(self):
+        df = self.frame()
+        for mode in ("bar", "synthetic_quotes"):
+            for brackets in ((None, None), (20.0, 30.0)):
+                with self.subTest(mode=mode, brackets=brackets):
+                    args = (100_000.0, 1, 5.0, TICK, 12.5, 1.0, *brackets)
+                    oracle = _run_python(df, *args, mode, 1, 12, 1)
+                    self.assertEqual(_run_cpp(df, *args, mode == "synthetic_quotes", 1, 12, 1), oracle)
+                    batch, = run_backtest_batch(df, [df["signal"].to_numpy()], *args, mode, 1, 12, 1)
+                    self.assertEqual(batch, oracle)
+
+    def test_an_older_kernel_is_not_given_close_only_signals(self):
+        df = self.frame()
+        with patch("services.backtest_engine._CPP_CLOSE_ONLY", False), \
+                patch("services.backtest_engine._core", create=True) as kernel:
+            expected = _run_python(df, 100_000, 1, 5.0, TICK, 12.5, 1.0, None, None, "bar", 1, 12, 1)
+            self.assertEqual(run_backtest(df, execution_mode="bar"), expected)
+            self.assertEqual(run_backtest_batch(df, [df["signal"].to_numpy()], execution_mode="bar"), [expected])
+        kernel.run_backtest_kernel.assert_not_called()
+        kernel.run_backtest_batch.assert_not_called()
 
 
 if __name__ == "__main__":

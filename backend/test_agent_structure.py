@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from agent_indicators import Indicators
-from agent_sessions import Candle, NY, SessionGap
+from agent_sessions import Candle, SessionGap
+from market_hours import NY
 from agent_structure import Bounds, _Frame, mnq_structure
 from test_agent_indicators import replay
 
