@@ -80,13 +80,13 @@ async def get_yfinance_candles(
 
 #CSV Support
 @router.post("/upload", response_model=DatasetInfo)
-async def upload_csv(file: UploadFile = File(...)):
+async def upload_csv(file: UploadFile = File(...), interval: str | None = Query(default=None)):
     #Upload a CSV file with OHLCV columns (date, open, high, low, close, volume)
     if not file.filename or not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only .csv files are accepted.")
     contents = await file.read()
     try:
-        info = load_csv(contents, name=file.filename)
+        info = load_csv(contents, name=file.filename, interval=interval)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except RuntimeError as exc:

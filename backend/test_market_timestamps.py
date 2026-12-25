@@ -15,6 +15,8 @@ import unittest
 from unittest.mock import MagicMock, patch
 import uuid
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -22,6 +24,7 @@ import pyarrow.parquet as pq
 from agent_sessions import mnq_session
 from db import migrate_parquet_to_pg as migration
 import fetch_databento
+from routers.data import router as data_router
 from schemas import BacktestRequest, Strategy
 from services import data_loader, db
 from services.backtest_service import build_backtest_result
@@ -191,16 +194,13 @@ class ArchiveClockTests(ArchiveCase):
         refused = {("10min", "15min"), ("4h", "1d"), ("4h", "1w"), ("1w", "1d")}
         for n, source in enumerate(INTERVALS):
             stored = self.load(interval=source)["dataset_id"]
-            unnamed = self.load(interval=source)["dataset_id"]  # An uploaded CSV has no interval.
-            del data_loader._store()[unnamed]["info"]["interval"]
             for m, target in enumerate(INTERVALS[1:], 1):
-                for dataset in (stored, unnamed):
-                    with self.subTest(source=source, target=target, named=dataset == stored):
-                        if (source, target) in refused or m < n:
-                            with self.assertRaisesRegex(ValueError, f"Load the data at {target}"):
-                                data_loader.get_candles(dataset, target)
-                        else:
-                            self.assertEqual(data_loader.get_candles(dataset, target), data_loader.get_candles(minutes, target))
+                with self.subTest(source=source, target=target):
+                    if (source, target) in refused or m < n:
+                        with self.assertRaisesRegex(ValueError, f"Load the data at {target}"):
+                            data_loader.get_candles(stored, target)
+                    else:
+                        self.assertEqual(data_loader.get_candles(stored, target), data_loader.get_candles(minutes, target))
             # Backtest replay asks for no interval and gets the bars as stored.
             self.assertEqual(data_loader.get_candles(stored), data_loader.get_candles(minutes, source))
 
@@ -215,6 +215,52 @@ class ArchiveClockTests(ArchiveCase):
                 self.assertEqual([c["close"] for c in data_loader.get_candles(minutes, "1d")], [1, 50])
                 with self.assertRaisesRegex(ValueError, "Load the data at 1d"):
                     data_loader.get_candles(stored, "1d", end_date=str(day))
+
+    def upload(self, *times, interval=None):
+        rows = "".join(f"{at},1,1,1,1,1\n" for at in times)
+        with patch.object(data_loader, "_persist_dataset_info"):
+            info = data_loader.load_csv(f"date,open,high,low,close,volume\n{rows}".encode(), "test.csv", interval)
+        self.addCleanup(data_loader._store().pop, info["dataset_id"], None)
+        return info["dataset_id"]
+
+    def test_uploads_are_combined_only_when_their_bar_size_is_known(self):
+        # Gaps between rows say nothing about how long each bar is.
+        for source, target, times in (
+            ("4h", "1d", ["2023-07-11 20:00", "2023-07-12 20:00"]), ("4h", "1d", ["2023-01-10 20:00"]),
+            ("10m", "15m", ["2023-07-11 14:10"]), ("1w", "1d", ["2023-07-10"]),
+        ):
+            for interval in (None, source):
+                with self.subTest(source=source, times=times, interval=interval):
+                    dataset = self.upload(*times, interval=interval)
+                    self.assertEqual(len(data_loader.get_candles(dataset)), len(times))
+                    with self.assertRaisesRegex(ValueError, "mixing prices" if interval else "bar size"):
+                        data_loader.get_candles(dataset, target)
+        for source, target, times, bars in (
+            ("5m", "5m", ["2023-07-11 14:00", "2023-07-11 14:10"], 2),  # The 14:05 bar is missing.
+            ("5m", "15m", ["2023-07-11 14:00", "2023-07-11 14:10"], 1),
+            ("1m", "1d", ["2023-07-11 21:59", "2023-07-11 22:00"], 2),
+            ("1d", "1w", ["2023-07-10", "2023-07-12"], 1),
+        ):
+            with self.subTest(source=source, target=target):
+                self.assertEqual(len(data_loader.get_candles(self.upload(*times, interval=source), target)), bars)
+        with self.assertRaisesRegex(ValueError, "closer together"):
+            self.upload("2023-07-11 14:00", "2023-07-11 14:05", interval="4h")
+        with self.assertRaisesRegex(ValueError, "interval"):
+            self.upload("2023-07-11 14:00", interval="7m")
+
+    def test_upload_route_keeps_the_stated_bar_size(self):
+        app = FastAPI()
+        app.include_router(data_router)
+        client, body = TestClient(app), b"date,open,high,low,close,volume\n2023-07-11 14:00,1,1,1,1,1\n"
+        for query, interval in (("", None), ("?interval=4h", "4h")):
+            with patch.object(data_loader, "_persist_dataset_info"):
+                response = client.post("/upload" + query, files={"file": ("test.csv", body)})
+            self.assertEqual(response.status_code, 200, response.text)
+            dataset = response.json()["dataset_id"]
+            self.addCleanup(data_loader._store().pop, dataset, None)
+            self.assertEqual(data_loader._store()[dataset]["info"].get("interval"), interval)
+            self.assertEqual(client.get(f"/{dataset}/candles").status_code, 200)
+            self.assertEqual(client.get(f"/{dataset}/candles?interval=5min").status_code, 400)
 
     def test_unsupported_archives_are_refused_by_every_reader(self):
         bar = next(archive_rows(WINTER))

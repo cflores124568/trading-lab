@@ -313,6 +313,10 @@ def _build_sample_frame(
     df.index.name = "date"
     return df
 
+def _bar_length(interval: str) -> pd.Timedelta:
+    return pd.Timedelta("7D" if interval == "1w" else _RESAMPLE_RULES[interval])
+
+
 def _trading_dates(index: pd.DatetimeIndex, interval: str) -> pd.DatetimeIndex:
     """Label each moment with its futures trading day, or that week's Monday."""
     utc = index if index.tz is not None else index.tz_localize("UTC")
@@ -328,17 +332,16 @@ def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: s
     A 4h bar can hold the end of one trading day and the start of the next, and
     nothing can separate those prices again.
     """
-    # Uploaded files don't say how long their bars are, so use the smallest gap.
-    if source:
-        length = pd.Timedelta("7D" if source == "1w" else _RESAMPLE_RULES[source])
+    # Never guess from the gaps between bars: missing bars make them look longer.
+    if source is None:
+        raise ValueError(
+            f"This dataset doesn't say its bar size, so it can't be combined into {interval} candles. "
+            "Upload it again with an interval, or request it as stored."
+        )
+    if source in ("1d", "1w"):  # Already labeled with a trading date.
+        fits = (source, interval) == ("1d", "1w")
     else:
-        length = index.to_series().diff().min()
-    if pd.isna(length):
-        return
-    if length >= pd.Timedelta(days=1):  # Already labeled with a trading date.
-        fits = interval == "1w" or (interval == "1d" and length < pd.Timedelta(days=7))
-    else:
-        last_minute = index + length - pd.Timedelta(minutes=1)
+        last_minute = index + _bar_length(source) - pd.Timedelta(minutes=1)
         if interval in ("1d", "1w"):
             fits = _trading_dates(index, interval).equals(_trading_dates(last_minute, interval))
         else:
@@ -346,7 +349,7 @@ def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: s
             fits = index.floor(rule).equals(last_minute.floor(rule))
     if not fits:
         raise ValueError(
-            f"These {source or 'uploaded'} bars can't be combined into {interval} candles without "
+            f"These {source} bars can't be combined into {interval} candles without "
             f"mixing prices from two of them. Load the data at {interval} instead."
         )
 
@@ -612,15 +615,18 @@ def fetch_yfinance_intraday_cached(
     _yfinance_cache[cache_key] = (time.monotonic(), df, metadata)
     return df.copy(), dict(metadata)
 
-def load_csv(file_bytes: bytes, name: str) -> dict:
+def load_csv(file_bytes: bytes, name: str, interval: str | None = None) -> dict:
     """Parse raw CSV bytes into a validated OHLCV dataset and register it in the store.
  
     Handles messy real-world CSVs — trims column names, coerces dates and numerics with
     `errors='coerce'` so bad rows fail loudly with a count instead of silently dropping.
     Also checks for high < low and negative volume since those will silently destroy
     backtest results if they slip through. Returns the same DatasetInfo dict shape as
-    every other loader.
+    every other loader. `interval` is the size of each bar; without it the bars can be
+    read as stored but not combined into larger candles.
     """
+    if interval:
+        interval = normalise_interval(interval)
     if not file_bytes:
         raise ValueError("File is empty.")
     if not name or not name.strip():
@@ -701,7 +707,10 @@ def load_csv(file_bytes: bytes, name: str) -> dict:
             "Each row must have a unique timestamp."
         )
     
-    return _store_dataset(df, name=name, source="csv")
+    if interval and (df.index.to_series().diff() < _bar_length(interval)).any():
+        raise ValueError(f"Some rows are closer together than {interval}, so they can't be {interval} bars.")
+
+    return _store_dataset(df, name=name, source="csv", interval=interval)
 
 def generate_sample_data(
     name: str = "NQ_sample_1min",
