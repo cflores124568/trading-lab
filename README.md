@@ -73,7 +73,7 @@ The [decision records](docs/adr/) explain the main tradeoffs.
 
 ## Known limitation
 
-Databases imported with earlier versions may hold bars that are four or five hours early. The import now compares stored bars with the archive and stops if it cannot confirm their times. I am checking my own data and repeating affected runs before publishing any research results. [Details](docs/SESSION_STRATEGIES.md#checking-an-older-database)
+Databases imported with earlier versions may hold bars that are four or five hours early. The import now compares stored bars with the archive and stops if it cannot confirm their times. I am checking my own data and repeating affected runs before publishing any results that came from a database. [Details](docs/SESSION_STRATEGIES.md#checking-an-older-database)
 
 ## Quick start
 
@@ -140,6 +140,7 @@ cd backend
 | [Worker recovery](docs/WORKER_RECOVERY.md) | Leases, crashes and competing workers |
 | [Alpha Lab](docs/ALPHA_LAB.md) | Strategy search, validation and the holdout |
 | [AI trader](docs/AI_TRADER.md) | Replaying sessions with a rule, a script or Claude |
+| [AI trader results](docs/AI_TRADER_RESULTS.md) | What Claude earned, and how often it recognized the dates |
 | [Market research](docs/MARKET_RESEARCH.md) | Research questions and how results are validated |
 | [Session strategies](docs/SESSION_STRATEGIES.md) | Opening Range Breakout and VWAP rules |
 | [Prop firm rules](docs/PROP_FIRM_RULES.md) | What the evaluator checks and what it does not |

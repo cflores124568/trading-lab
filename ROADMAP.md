@@ -10,7 +10,7 @@
 | [MCP server](docs/MCP.md) | Shipped |
 | Market session reliability | In progress |
 | [AI trader](docs/AI_TRADER.md) | In progress |
-| Published research results | Planned |
+| [Published research results](docs/AI_TRADER_RESULTS.md) | In progress |
 | Live market data for paper trading | Planned |
 
 ## In progress: market session reliability
@@ -33,16 +33,14 @@ the same candle the same way.
 Claude can already trade full past sessions and be compared with simple rules on
 the same days. Still to do:
 
-- Run the [memory check](docs/AI_TRADER.md#check-whether-the-model-remembers-the-day) to
-  see if the model recognizes past days, and if disguising them stops it.
 - Ask for a decision when a setup appears, not only on a timer.
 - Recover in the middle of a session without repeating a trade.
 - Compare models on sessions none of them have seen.
 
 ## Planned
 
-- **Research results:** publish findings, including the ideas that failed, once
-  session timing is fixed. Include the steps to reproduce them.
+- **Research results:** publish the strategy findings, including the ideas that failed,
+  once session timing is fixed. Include the steps to reproduce them.
 - **Live market data:** connect a Databento feed to the existing
   [event rules](docs/PAPER_RUNNER.md#market-events).
 - **Reliability:** longer tests of worker restarts, duplicate events and

@@ -201,6 +201,7 @@ The disguise keeps the shape of the chart, so a very unusual day could still be
 recognized. A low score shows that Claude could not name the date, not that
 memory had no influence. [Tests](../backend/test_agent_memory.py) run offline and
 check that disguised indicators match ones computed from scaled prices.
+[Results from the first run](AI_TRADER_RESULTS.md#memory-check).
 
 ## Model connections
 
