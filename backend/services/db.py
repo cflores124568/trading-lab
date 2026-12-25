@@ -146,6 +146,7 @@ def _init_pool() -> None:
 
     try:
         from psycopg2 import pool as pg_pool
+        from psycopg2.extensions import parse_dsn
     except ImportError as exc:
         raise ImportError(
             "psycopg2 is required for database access. "
@@ -154,7 +155,11 @@ def _init_pool() -> None:
 
     # Creates 1–10 warm connections that we reuse instead of opening new ones
     # every time. ThreadedConnectionPool is safe for multi-threaded web apps.
-    _pool = pg_pool.ThreadedConnectionPool(minconn=1, maxconn=10, dsn=_db_url())
+    # Pin UTC. Under a timezone with daylight saving, pandas blanks every
+    # timestamp after a clock change and date filters move by hours.
+    dsn = _db_url()
+    options = f"{parse_dsn(dsn).get('options', '')} -c timezone=UTC".strip()
+    _pool = pg_pool.ThreadedConnectionPool(minconn=1, maxconn=10, dsn=dsn, options=options)
 
 
 @contextmanager

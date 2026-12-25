@@ -107,10 +107,8 @@ run_migration() {
   python_cmd="$(resolve_python)"
 
   log "Importing parquet files into TimescaleDB"
-  (
-    cd "$BACKEND_DIR"
-    "$python_cmd" db/migrate_parquet_to_pg.py
-  )
+  (cd "$BACKEND_DIR" && "$python_cmd" db/migrate_parquet_to_pg.py) \
+    || fail "The database is running, but the import did not finish. The reason is above."
 }
 
 main() {
@@ -138,6 +136,7 @@ main() {
     run_migration
   else
     log "No local parquet files found at $PARQUET_DIR"
+    log "Nothing was imported, and any bars already in the database were not checked"
     log "Fetch data later with: cd $BACKEND_DIR && python fetch_databento.py --start 2024-01-01"
   fi
 

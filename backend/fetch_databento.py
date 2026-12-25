@@ -11,8 +11,8 @@
 #       python fetch_databento.py --start 2024-01-01
 
 # Incremental update picks up from the last stored bar automatically.
-# It prefers the DB timestamp (source of truth), falls back to parquet,
-# then falls back to the configured default start:
+# It reads the parquet archive first, because that is the file it adds to. With no
+# archive it uses the DB, but only if the import has verified the stored bar times:
 #       python fetch_databento.py --update
 
 # Pull a specific date range:
@@ -37,7 +37,12 @@ import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 from dotenv import load_dotenv
+
+from bar_times import archive_times, stored_range, times_verified
 
 load_dotenv(Path(__file__).with_name(".env"))
 load_dotenv()
@@ -79,6 +84,35 @@ def _format_resume_ts(value) -> str | None:
     return last_plus_one.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def check_appendable(symbols: list[str]) -> None:
+    """Stop unless new bars can be added to each existing archive.
+
+    Runs before anything is paid for. Otherwise a mismatch shows up only when
+    saving, after the data has been billed.
+    """
+    for symbol in symbols:
+        path = parquet_path(symbol)
+        if not path.exists():
+            continue
+        types = {field.name: field.type for field in pq.read_schema(path)}
+        ts = types.get("ts_event")
+        try:
+            if not (ts and pa.types.is_timestamp(ts) and ts.tz is None):
+                raise ValueError("ts_event must be New York time without a timezone")
+            wrong = [
+                name for name in ("open", "high", "low", "close", "volume")
+                if name not in types or not pa.types.is_integer(types[name])
+            ]
+            if wrong or "symbol" not in types:
+                raise ValueError(f"expected whole-number prices and volume plus a symbol, got {types}")
+            stored = pc.unique(pq.read_table(path, columns=["symbol"])["symbol"]).to_pylist()
+            if stored not in ([], [symbol]):
+                raise ValueError(f"expected only {symbol} in the symbol column, got {stored[:5]}")
+            archive_times(pd.read_parquet(path, columns=["ts_event"]))
+        except ValueError as exc:
+            sys.exit(f"ERROR: Can't add new bars to {path.name}: {exc}. Nothing was fetched.")
+
+
 def get_last_stored_ts_parquet(symbol: str) -> str | None:
     """Return the next fetch timestamp derived from the local parquet archive."""
     path = parquet_path(symbol)
@@ -89,7 +123,7 @@ def get_last_stored_ts_parquet(symbol: str) -> str | None:
     if df.empty:
         return None
 
-    return _format_resume_ts(pd.to_datetime(df["ts_event"]).max())
+    return _format_resume_ts(archive_times(df).max())
 
 
 def get_last_stored_ts_db(symbol: str) -> str | None:
@@ -109,38 +143,47 @@ def get_last_stored_ts_db(symbol: str) -> str | None:
     try:
         with psycopg2.connect(db_url) as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT max(ts) FROM ohlcv_1m WHERE symbol = %s",
-                    (db_symbol(symbol),),
-                )
-                row = cur.fetchone()
+                stored = stored_range(cur, db_symbol(symbol))
+                verified = times_verified(cur, db_symbol(symbol), stored)
     except Exception as exc:
         raise RuntimeError(f"Unable to query TimescaleDB sync state: {exc}") from exc
 
-    if not row or row[0] is None:
+    bars, _, last = stored
+    if not bars:
         return None
-
-    return _format_resume_ts(row[0])
+    if not verified:
+        raise RuntimeError(
+            f"The database has {bars:,} {db_symbol(symbol)} bars with unverified times, so resuming "
+            "from them could pay for the same data twice or leave a gap. "
+            "See docs/SESSION_STRATEGIES.md#stored-bar-times."
+        )
+    return _format_resume_ts(last)
 
 
 def resolve_incremental_start(symbol: str, state_source: str) -> tuple[str, str]:
-    """Resolve the next fetch timestamp using DB-first sync state."""
-    if state_source in ("auto", "db"):
-        try:
-            db_ts = get_last_stored_ts_db(symbol)
-        except RuntimeError as exc:
-            if state_source == "db":
-                print(f"ERROR: {exc}")
-                sys.exit(1)
-            print(f"WARN: {exc} Falling back to parquet state for {symbol}.")
-        else:
-            if db_ts is not None:
-                return db_ts, "db"
+    """Resolve the next fetch timestamp, archive first.
 
+    New bars are appended to the archive, so resuming from anywhere else can
+    leave a hole in it. Not knowing what the database holds is different from
+    knowing it is empty: only an empty one falls back to the default start.
+    """
     if state_source in ("auto", "parquet"):
         parquet_ts = get_last_stored_ts_parquet(symbol)
         if parquet_ts is not None:
             return parquet_ts, "parquet"
+
+    if state_source in ("auto", "db"):
+        try:
+            db_ts = get_last_stored_ts_db(symbol)
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}")
+            print(
+                "To choose the range yourself, replace --update with --start. To ignore the "
+                f"database and start from {FALLBACK_START}, add --state-source parquet."
+            )
+            sys.exit(1)
+        if db_ts is not None:
+            return db_ts, "db"
 
     return FALLBACK_START, "fallback"
 
@@ -216,6 +259,7 @@ def fetch_and_save(
     Databento returns all symbols interleaved in a single response —
     we split on the 'symbol' column after converting to DataFrame.
     """
+    check_appendable(symbols)
     cost = check_cost(client, symbols, start, end)
 
     if dry_run:
@@ -353,8 +397,8 @@ def parse_args():
         default="auto",
         help=(
             "Where incremental update mode reads the last synced timestamp from. "
-            "'auto' prefers TimescaleDB, then parquet, then FALLBACK_START. "
-            "'db' enforces DB-only. 'parquet' keeps the old local-archive behavior."
+            "'auto' prefers parquet, then TimescaleDB, then FALLBACK_START. "
+            "'db' enforces DB-only and needs verified bar times. 'parquet' ignores the DB."
         ),
     )
     p.add_argument(

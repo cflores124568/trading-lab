@@ -8,21 +8,22 @@
 | [Paper trading](docs/PAPER_TRADING_GUIDE.md) | Shipped |
 | [Alpha Lab strategy research](docs/ALPHA_LAB.md) | Shipped |
 | [MCP server](docs/MCP.md) | Shipped |
-| Market session reliability | Next |
+| Market session reliability | In progress |
 | [AI trader](docs/AI_TRADER.md) | In progress |
 | Published research results | Planned |
 | Live market data for paper trading | Planned |
 
-## Next: market session reliability
+## In progress: market session reliability
 
 The app should always know when the market is open, and every tool should read
 the same candle the same way.
 
-- Fix the [timestamp mismatch](docs/SESSION_STRATEGIES.md#known-timestamp-issue)
-  between stored data and session strategies.
-- Handle daylight saving time, overnight sessions, holidays and early closes.
+- [Stored bar times](docs/SESSION_STRATEGIES.md#stored-bar-times) now agree
+  between backtests and AI replay, in winter and summer.
+- Check older databases, repair any shifted data and repeat the runs that used it.
+- Build daily bars from the 18:00 New York trading day.
+- Handle overnight sessions, holidays and early closes.
 - Tell a scheduled market break apart from missing data.
-- Prove that backtests and AI replay agree on the cash open in winter and summer.
 
 ## In progress: AI trader
 
