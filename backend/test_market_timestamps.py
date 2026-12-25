@@ -228,6 +228,10 @@ class ArchiveClockTests(ArchiveCase):
         for source, target, times in (
             ("4h", "1d", ["2023-07-11 20:00", "2023-07-12 20:00"]), ("4h", "1d", ["2023-01-10 20:00"]),
             ("10m", "15m", ["2023-07-11 14:10"]), ("1w", "1d", ["2023-07-10"]),
+            # Bars that run a moment past the boundary, and a daily bar that isn't a trading date.
+            ("5m", "15m", ["2023-07-11 14:10:30"]), ("1m", "5m", ["2023-07-11 14:04:00.000001"]),
+            ("1h", "1d", ["2023-07-11 21:00:01"]), ("1h", "1d", ["2023-01-10 22:00:30"]),
+            ("1d", "1w", ["2023-07-09", "2023-07-10"]),
         ):
             for interval in (None, source):
                 with self.subTest(source=source, times=times, interval=interval):
@@ -239,6 +243,8 @@ class ArchiveClockTests(ArchiveCase):
             ("5m", "5m", ["2023-07-11 14:00", "2023-07-11 14:10"], 2),  # The 14:05 bar is missing.
             ("5m", "15m", ["2023-07-11 14:00", "2023-07-11 14:10"], 1),
             ("1m", "1d", ["2023-07-11 21:59", "2023-07-11 22:00"], 2),
+            ("5m", "15m", ["2023-07-11 14:09:30"], 1),
+            ("1h", "1d", ["2023-07-11 20:59:59"], 1),
             ("1d", "1w", ["2023-07-10", "2023-07-12"], 1),
         ):
             with self.subTest(source=source, target=target):

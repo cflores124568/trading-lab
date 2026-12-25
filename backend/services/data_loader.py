@@ -338,15 +338,17 @@ def _require_whole_bars(index: pd.DatetimeIndex, source: str | None, interval: s
             f"This dataset doesn't say its bar size, so it can't be combined into {interval} candles. "
             "Upload it again with an interval, or request it as stored."
         )
-    if source in ("1d", "1w"):  # Already labeled with a trading date.
-        fits = (source, interval) == ("1d", "1w")
+    if source in ("1d", "1w"):
+        # Weekend dates mean calendar days, where Sunday holds Monday's open.
+        fits = (source, interval) == ("1d", "1w") and (_trading_dates(index, "1d").weekday < 5).all()
     else:
-        last_minute = index + _bar_length(source) - pd.Timedelta(minutes=1)
+        start = index.as_unit("ns")
+        end = start + _bar_length(source) - pd.Timedelta(1, "ns")  # Bars can start mid-minute.
         if interval in ("1d", "1w"):
-            fits = _trading_dates(index, interval).equals(_trading_dates(last_minute, interval))
+            fits = _trading_dates(start, interval).equals(_trading_dates(end, interval))
         else:
             rule = _RESAMPLE_RULES[interval]
-            fits = index.floor(rule).equals(last_minute.floor(rule))
+            fits = start.floor(rule).equals(end.floor(rule))
     if not fits:
         raise ValueError(
             f"These {source} bars can't be combined into {interval} candles without "
