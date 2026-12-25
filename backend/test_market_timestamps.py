@@ -184,6 +184,12 @@ class PaidFetchTests(ArchiveCase):
         df, _, _ = data_loader._load_parquet_frame("MNQ")
         self.assertEqual((len(df), df.index[-1]), (781, pd.Timestamp("2023-07-05T20:00Z")))
 
+    def test_category_symbols_can_be_appended_to(self):
+        frame = pd.DataFrame(archive_rows(SUMMER)).astype({"symbol": "category"})
+        frame.to_parquet(self.path, index=False)
+        self.fetch("2023-07-05 16:00")
+        self.assertEqual(len(pd.read_parquet(self.path)), 391)
+
     def test_archives_that_cannot_be_appended_to_stop_before_paying(self):
         bar = next(archive_rows(SUMMER))
         bad = {
@@ -192,6 +198,9 @@ class PaidFetchTests(ArchiveCase):
             "decimal prices": {**bar, "open": 100.0},
             "missing column": {k: v for k, v in bar.items() if k != "volume"},
             "repeated hour": {**bar, "ts_event": datetime(2023, 11, 5, 1, 30)},
+            "numeric symbol": {**bar, "symbol": 123},
+            "missing symbol": {**bar, "symbol": None},
+            "another symbol": {**bar, "symbol": "ES.c.0"},
         }
         for name, row in bad.items():
             with self.subTest(name):
@@ -277,7 +286,7 @@ class StoredBarCheckTests(ArchiveCase):
         archive = pd.concat([bar + 1, bar.set_axis(bar.index + timedelta(hours=5))]).rename_axis("ts").reset_index()
         self.assertEqual(self.check(bar, archive).state, "unknown")
 
-    def test_replace_needs_every_stored_bar_in_the_archive_with_its_values(self):
+    def test_replace_must_keep_every_stored_bar_at_its_time_and_values(self):
         # Bars run straight through, so a wrong reading of the time still lands on some bar.
         self.write(*archive_rows(WINTER, count=690))
         archive = migration.load_parquet(self.path, "MNQ")
@@ -287,18 +296,18 @@ class StoredBarCheckTests(ArchiveCase):
         self.assertIn(lost, good.index[-390:])
         without = archive[archive.ts != lost]
         self.assertTrue(shifted.index.isin(without.ts).all())  # the trap: every wrong time exists
-        two_copies = pd.concat([good.iloc[:300], self.relabel(good.iloc[300:301])]).sort_index()
+        one_shifted = good.iloc[:300].copy()
+        one_shifted.iloc[0] = good.iloc[300]  # the bar from five hours later sits at the open
         cases = {
-            "shifted, complete archive": (shifted, archive, True),
+            "shifted, complete archive": (shifted, archive, False),
             "correct, complete archive": (good, archive, True),
             "correct, but bars were missed": (good.drop(good.index[5]), archive, True),
             "nothing stored": (good.iloc[:0], archive, True),
             "shifted, archive lost one bar": (shifted, without, False),
             "correct, archive lost one bar": (good.iloc[-390:], without, False),
-            "one shifted bar among correct ones": (two_copies[~two_copies.index.duplicated()], archive, False),
+            "one shifted bar among correct ones": (one_shifted, archive, False),
             "both readings mixed": (pd.concat([shifted.iloc[:100], good.iloc[-100:]]), archive, False),
             "every value revised": (good + 1, archive, False),
-            "too few to prove anything": (good.iloc[:10], archive, False),
         }
         for name, (stored, source, allowed) in cases.items():
             with self.subTest(name):
@@ -530,12 +539,34 @@ class DatabaseClockTests(ArchiveCase):
         self.assertEqual(len(blocked), len(writes))
         self.assertEqual(self.sql("SELECT count(*) FROM ohlcv_1m"), [(780,)])
 
-    def test_replace_repairs_a_shifted_table(self):
+    def test_replace_fills_gaps_and_keeps_every_stored_bar(self):
         self.use("UTC")
-        self.shift()
+        self.migrate()
+        complete = self.load_dump()
+        self.sql("DELETE FROM ohlcv_1m WHERE ts = '2023-01-03T14:35Z'")
+        with self.assertRaises(SystemExit):
+            self.migrate()
         self.migrate(replace=True, symbols_filter=["MNQ"])
-        self.assertEqual(self.sql("SELECT count(*), min(ts) FROM ohlcv_1m"), [(780, pd.Timestamp("2023-01-03T14:30Z"))])
+        self.assertEqual(self.load_dump(), complete)
         self.assertEqual(self.sql("SELECT bars FROM bar_time_checks"), [(780,)])
+
+    def test_replace_never_moves_a_shifted_table(self):
+        # Every bar can fit the old clock and one still be correct: its real minute is
+        # missing from the archive, and a bar five hours later has the same values.
+        self.use("UTC")
+        self.write(*archive_rows(WINTER))
+        self.shift()
+        twin = next(archive_rows(date(2023, 1, 4), time(14, 30), 1))
+        for name in ("all shifted", "one correct bar hidden by a twin"):
+            if name != "all shifted":
+                self.sql("INSERT INTO ohlcv_1m VALUES ('2023-01-04T14:30Z', 'MNQ', 100, 101, 99, 100, 1)")
+                self.write(*archive_rows(WINTER), twin)
+            before = self.load_dump()
+            with self.subTest(name), self.assertRaises(SystemExit) as stop:
+                self.migrate(replace=True, symbols_filter=["MNQ"])
+            self.assertIn("MNQ (shifted)", str(stop.exception))
+            self.assertEqual(self.load_dump(), before)
+            self.assertEqual(self.sql("SELECT to_regclass('bar_time_checks')"), [(None,)])
 
     def test_replace_leaves_other_symbols_alone(self):
         self.use("UTC")
@@ -543,7 +574,8 @@ class DatabaseClockTests(ArchiveCase):
         self.migrate(symbols_filter=["ES"])
         others = "SELECT * FROM ohlcv_1m WHERE symbol = 'ES' ORDER BY ts", "SELECT * FROM bar_time_checks WHERE symbol = 'ES'"
         before = [self.sql(query) for query in others]
-        self.shift()
+        self.migrate(symbols_filter=["MNQ"])
+        self.sql("DELETE FROM ohlcv_1m WHERE symbol = 'MNQ' AND ts = '2023-01-03T14:35Z'")
         self.migrate(replace=True, symbols_filter=["MNQ"])
         self.assertEqual([self.sql(query) for query in others], before)
         self.assertEqual(self.sql("SELECT symbol, bars FROM bar_time_checks ORDER BY symbol"), [("ES", 780), ("MNQ", 780)])
@@ -569,7 +601,8 @@ class DatabaseClockTests(ArchiveCase):
             for source in ("auto", "db"):
                 with self.subTest(source=source), self.assertRaises(SystemExit):
                     resume("MNQ.c.0", source)
-            self.migrate(replace=True, symbols_filter=["MNQ"])
+            self.sql("TRUNCATE ohlcv_1m")
+            self.migrate()
             for source in ("auto", "db"):
                 self.assertEqual(resume("MNQ.c.0", source), ("2023-07-05T20:00:00", "db"))
 
@@ -590,14 +623,15 @@ class HypertableClockTests(DatabaseClockTests):
         self.migrate()
         self.assertEqual(self.sql("SELECT count(*) FROM show_chunks('ohlcv_1m')"), [(2,)])
 
-    def test_hourly_bars_are_right_after_a_repair_and_full_refresh(self):
+    def test_hourly_bars_are_right_after_a_reload_and_full_refresh(self):
         self.use("UTC")
         refresh = "CALL refresh_continuous_aggregate('ohlcv_1h', NULL, NULL)"
         self.shift()
         self.admin(refresh, self.dsn["UTC"])
         first = "SELECT min(bucket) FROM ohlcv_1h WHERE symbol = 'MNQ'"
         self.assertEqual(self.sql(first), [(pd.Timestamp("2023-01-03T09:00Z"),)])
-        self.migrate(replace=True, symbols_filter=["MNQ"])
+        self.sql("TRUNCATE ohlcv_1m")
+        self.migrate()
         self.admin(refresh, self.dsn["UTC"])
         self.assertEqual(self.sql(first), [(pd.Timestamp("2023-01-03T14:00Z"),)])
 

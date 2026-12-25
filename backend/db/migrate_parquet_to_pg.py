@@ -14,8 +14,9 @@ archive says they did. Bars it can't account for are never added to or deleted.
 Run with --dry-run first to see what it would do without writing anything.
 --verify also writes nothing and compares every stored bar, even ones an earlier
 import verified.
---replace deletes a symbol's bars before inserting. Read
-docs/SESSION_STRATEGIES.md#stored-bar-times and back up before using it.
+--replace reloads a symbol from the archive, for example to fill gaps. It runs only
+if every stored bar would keep its time and values, so it never moves shifted bars.
+See docs/SESSION_STRATEGIES.md#stored-bar-times.
 """
 
 import argparse
@@ -53,8 +54,8 @@ PRICE_SCALE = 1e9
 
 VALUE_COLUMNS = ["open", "high", "low", "close", "volume"]
 
-# One cash session. Fewer matching bars could be a coincidence.
-MIN_PROOF_BARS = 390
+# One cash session. Fewer matching bars are too weak a sign to report a shift.
+MIN_SHIFTED_BARS = 390
 
 
 #  Helpers 
@@ -118,7 +119,7 @@ class StoredBars:
 
     state: str  # empty, utc, gaps, shifted, mixed or unknown
     evidence: str
-    replaceable: bool  # proven that deleting these bars loses nothing the archive lacks
+    replaceable: bool  # reloading keeps every stored bar at the same time and values
 
 
 def read_stored_bars(cur, symbol: str) -> pd.DataFrame:
@@ -160,10 +161,9 @@ def check_stored_bars(stored: pd.DataFrame, archive: pd.DataFrame) -> StoredBars
     in_range = (archive.index >= as_utc.min()) & (archive.index <= as_utc.max())
     missing = int(in_range.sum() - as_utc.isin(archive.index).sum())
 
-    enough = len(stored) >= MIN_PROOF_BARS
     if utc.all() and not shifted.all():
         state = "gaps" if missing else "utc"
-    elif shifted.all() and not utc.all() and enough:
+    elif shifted.all() and not utc.all() and len(stored) >= MIN_SHIFTED_BARS:
         state = "shifted"
     elif (utc | shifted).all() and not utc.all() and not shifted.all():
         state = "mixed"
@@ -175,9 +175,9 @@ def check_stored_bars(stored: pd.DataFrame, archive: pd.DataFrame) -> StoredBars
         f"{int(shifted.sum()):,} match 4-5 hours early, {int((~(utc | shifted)).sum()):,} match neither, "
         f"{missing:,} archive bars missing in between"
     )
-    # Finding some archive bar at each time is not proof: under the wrong reading
-    # it is a different bar. Every bar must match, with its values, under one reading.
-    return StoredBars(state, evidence, enough and state in ("utc", "gaps", "shifted"))
+    # "shifted" is a diagnosis, not proof. A correct bar can hide among shifted ones
+    # when a later bar has the same values, so bars are never moved automatically.
+    return StoredBars(state, evidence, state in ("utc", "gaps"))
 
 
 def record_verified(cur, symbol: str) -> None:
@@ -317,7 +317,7 @@ def migrate(symbols_filter: list[str] | None, dry_run: bool, replace: bool, veri
     except Exception as exc:
         raise SystemExit(
             f"ERROR: The database did not confirm the save ({exc}), so it may or may not have happened.\n"
-            "Run this again with --verify before retrying."
+            "Run --verify (without --replace) and compare the bar counts and dates before retrying."
         ) from exc
     conn.close()
 
@@ -408,7 +408,7 @@ def import_symbols(
 
     if refused:
         reason = (
-            "Could not prove the archive holds every stored bar, so replacing could lose data"
+            "Replacing would move, change or drop stored bars"
             if replace
             else "Could not confirm when the stored bars happened, so adding to them is unsafe"
         )
@@ -426,7 +426,7 @@ def parse_args():
     mode.add_argument("--verify", action="store_true",
                       help="Compare every stored bar with the archive. Writes nothing.")
     mode.add_argument("--replace", action="store_true",
-                   help="Delete a symbol's rows before inserting. Needs --symbols.")
+                   help="Reload symbols if every stored bar stays the same. Needs --symbols.")
     return p.parse_args()
 
 

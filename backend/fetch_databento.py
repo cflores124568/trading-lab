@@ -38,6 +38,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from dotenv import load_dotenv
 
@@ -104,6 +105,9 @@ def check_appendable(symbols: list[str]) -> None:
             ]
             if wrong or "symbol" not in types:
                 raise ValueError(f"expected whole-number prices and volume plus a symbol, got {types}")
+            stored = pc.unique(pq.read_table(path, columns=["symbol"])["symbol"]).to_pylist()
+            if stored not in ([], [symbol]):
+                raise ValueError(f"expected only {symbol} in the symbol column, got {stored[:5]}")
             archive_times(pd.read_parquet(path, columns=["ts_event"]))
         except ValueError as exc:
             sys.exit(f"ERROR: Can't add new bars to {path.name}: {exc}. Nothing was fetched.")
