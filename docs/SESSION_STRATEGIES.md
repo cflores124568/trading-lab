@@ -36,10 +36,16 @@ New York time. App database connections always use UTC.
 [Tests](../backend/test_market_timestamps.py) check that one bar means the same
 moment on every path, in winter and summer.
 
-Date ranges are in UTC. Give a full time when the exact end matters: a bare end
-date includes that whole day for parquet and candle requests, but stops at
-midnight for database queries. Saved datasets rebuild from their saved dates, so
-changing this would change old datasets.
+A date range picks candles by their start time, in UTC, and every candle is whole.
+If a range ends at 14:30, the 15-minute candle that starts at 14:30 is included
+through 14:44. Give a full time when the exact end matters: for intraday candles, a
+bare end date includes that whole day for parquet and candle requests, but stops at
+midnight for database queries.
+
+Daily and weekly candles follow the futures trading day, 18:00 to 17:00 New York,
+and are labeled with the date it ends on. Sunday evening belongs to Monday and to
+the new week. The first and last daily candles can still be partial if the data
+itself starts or stops during that day.
 
 ### Checking an older database
 
@@ -117,9 +123,8 @@ reads the archive as New York time and was not.
 
 ### Still open
 
-Daily and weekly bars are cut at midnight UTC, not at the 18:00 New York start of
-the trading day. The session strategies use fixed hours and do not know about
-holidays or early closes.
+The session strategies use fixed hours and do not know about holidays or early
+closes. Four-hour candles are aligned to UTC, so one of them spans the daily break.
 
 ## ORB (`orb`)
 
