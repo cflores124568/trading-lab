@@ -499,6 +499,9 @@ export default function PaperSessionDetailPage() {
   const guardrailState = createMemo(
     () => (session()?.guardrail_state ?? {}) as Record<string, unknown>,
   );
+  const incompleteDrawdown = createMemo(() =>
+    (guardrailState().details as Record<string, unknown> | undefined)?.drawdown_evidence_incomplete === true,
+  );
   const runnerState = createMemo(
     () => (session()?.runner_state ?? {}) as Record<string, unknown>,
   );
@@ -1858,10 +1861,11 @@ export default function PaperSessionDetailPage() {
                       <div class="app-subpanel px-4 py-4">
                         <p class="text-sm font-medium text-stone-100">Prop state</p>
                         <p class="mt-3 text-sm text-stone-300">
-                          Passed: {String(Boolean(guardrailState().passed))}
+                          Evaluation · {guardrailState().daily_loss_breached || guardrailState().drawdown_breached
+                            ? "Breached" : incompleteDrawdown() ? "Incomplete" : guardrailState().passed ? "Passed" : "In progress"}
                         </p>
                         <p class="mt-1 text-sm text-stone-300">
-                          Drawdown breached: {String(Boolean(guardrailState().drawdown_breached))}
+                          Drawdown · {incompleteDrawdown() ? "Incomplete equity timestamps" : guardrailState().drawdown_breached ? "Breached" : "Within limit"}
                         </p>
                         <p class="mt-1 text-sm text-stone-300">
                           Daily loss breached: {String(Boolean(guardrailState().daily_loss_breached))}
@@ -1942,9 +1946,10 @@ export default function PaperSessionDetailPage() {
                       </pre>
                     </div>
                     <div class="app-subpanel px-4 py-4">
-                      <p class="text-sm font-medium text-stone-100">Equity curve</p>
+                      <p class="text-sm font-medium text-stone-100">Equity history</p>
                       <pre class="mt-3 overflow-x-auto text-xs text-stone-400">
-                        {JSON.stringify(entry().equity_curve, null, 2)}
+                        {JSON.stringify(entry().equity_observations?.length === entry().equity_curve.length
+                          ? entry().equity_observations : entry().equity_curve, null, 2)}
                       </pre>
                     </div>
                     <div class="app-subpanel px-4 py-4">

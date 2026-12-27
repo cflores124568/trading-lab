@@ -12,6 +12,8 @@ def evaluate_prop_firm(
     equity_curve: List[float],
     initial_balance: float,
     equity_timestamps: List[Any] | None = None,
+    *,
+    ordered_events: bool = False,
 ) -> dict:
     """Score a run against the prop-firm rules bar by bar when we can.
 
@@ -52,7 +54,7 @@ def evaluate_prop_firm(
     daily_loss_enabled = daily_loss_limit is not None and daily_loss_limit > 0
     effective_daily_loss_limit = daily_loss_limit if daily_loss_enabled else float("inf")
     daily_loss_report = (
-        _check_daily_loss_path(timeline, account_size, effective_daily_loss_limit)
+        _check_daily_loss_path(timeline, account_size, effective_daily_loss_limit, ordered_events=ordered_events)
         if timeline
         else _check_daily_loss_legacy(daily_pnls, account_size, effective_daily_loss_limit)
     )
@@ -61,7 +63,10 @@ def evaluate_prop_firm(
 
     drawdown_type = rules.get("drawdown_type", "intraday")
     if mffu_model in ("mffu_eod", "mffu_static"):
-        drawdown_report = _check_mffu_eod_drawdown(timeline, equity_curve, account_size, max_drawdown_limit, static=mffu_model == "mffu_static")
+        drawdown_report = _check_mffu_eod_drawdown(
+            timeline, equity_curve, account_size, max_drawdown_limit,
+            static=mffu_model == "mffu_static", ordered_events=ordered_events,
+        )
     else:
         drawdown_report = _check_drawdown_path(
             equity_curve, account_size, max_drawdown_limit, drawdown_type, timeline,
@@ -152,7 +157,7 @@ def _mffu_session_key(value: str):
     return local.date() + timedelta(days=1 if local.hour >= 18 else 0)
 
 
-def _check_mffu_eod_drawdown(timeline, equity_curve, account_size, limit_pct, *, static=False):
+def _check_mffu_eod_drawdown(timeline, equity_curve, account_size, limit_pct, *, static=False, ordered_events=False):
     """Trail from observed session closes; a missing timestamp fails closed."""
     if not timeline or len(timeline) != len(equity_curve):
         return {**_empty_drawdown_report(), "incomplete": True, "floor": None}
@@ -160,8 +165,11 @@ def _check_mffu_eod_drawdown(timeline, equity_curve, account_size, limit_pct, *,
         sessions = [_mffu_session_key(point["time"]) for point in timeline]
         timestamps = [datetime.fromisoformat(point["time"].replace("Z", "+00:00")) for point in timeline]
         normalized = [value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value for value in timestamps]
-        if any(right <= left for left, right in zip(normalized, normalized[1:])):
-            raise ValueError("timestamps must be strictly chronological")
+        # Multiple fills and marks can occur on one paper bar. Their stored
+        # order breaks ties. Candle series still require unique timestamps.
+        if any(right < left or (right == left and not ordered_events)
+               for left, right in zip(normalized, normalized[1:])):
+            raise ValueError("Invalid observation order")
     except (ValueError, TypeError, OverflowError):
         return {**_empty_drawdown_report(), "incomplete": True, "floor": None}
 
@@ -228,7 +236,8 @@ def _check_daily_loss_legacy(daily_pnls: dict, account_size: float, limit_pct: f
     }
 
 
-def _check_daily_loss_path(timeline: list[dict], account_size: float, limit_pct: float) -> dict:
+def _check_daily_loss_path(timeline: list[dict], account_size: float, limit_pct: float,
+                           *, ordered_events=False) -> dict:
     daily_loss_limit = account_size * limit_pct
     by_day: dict[str, dict] = {}
     breached = False
@@ -236,14 +245,19 @@ def _check_daily_loss_path(timeline: list[dict], account_size: float, limit_pct:
     breach_equity = None
     actual_loss = 0.0
 
+    previous = account_size
     for point in timeline:
         day = point["day"]
         equity = point["equity"]
+        # Paper emits sparse marks. The first event of a day can already
+        # contain a loss relative to the preceding account balance.
+        start = previous if ordered_events else equity
+        previous = equity
         report = by_day.setdefault(
             day,
             {
                 "date": day,
-                "start_equity": equity,
+                "start_equity": start,
                 "low_equity": equity,
                 "end_equity": equity,
                 "max_loss": 0.0,

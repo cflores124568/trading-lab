@@ -21,6 +21,21 @@ These rules keep the two comparable:
 - **Candidate status:** start, pause, completion and failure all update the
   linked candidate.
 
+### Equity history
+
+Paper sessions retain ordered `equity_observations` alongside the numeric
+curve. Each records market time, equity and whether the balance is initial,
+marked or realized. A final close preserves the preceding mark even when
+both occur at the same bar time. The first market event anchors the initial
+balance. For daily loss, a new day's first observation is measured against
+the previous balance.
+
+Missing, misaligned or backward observation history leaves the MFFU
+drawdown verdict incomplete. No times are inferred for old marks. The
+runner's hard-stop rule still requires a confirmed breach.
+
+### Comparing runs
+
 The parity check compares a completed run with the backtest:
 
 | Measure | Allowed difference |

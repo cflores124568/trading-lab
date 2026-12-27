@@ -992,6 +992,12 @@ class PaperBotConfig(BaseModel):
     updated_at: str
 
 
+class PaperEquityObservation(BaseModel):
+    time: str
+    basis: Literal["initial", "marked", "realized"]
+    equity: float
+
+
 class PaperSessionBase(BaseModel):
     candidate_id: str
     paper_bot_id: Optional[str] = None
@@ -1016,6 +1022,7 @@ class PaperSessionBase(BaseModel):
     last_quote: dict[str, Any] = Field(default_factory=dict)
     trade_log: List[Trade] = Field(default_factory=list)
     equity_curve: List[float] = Field(default_factory=list)
+    equity_observations: List[PaperEquityObservation] = Field(default_factory=list)
     metrics_snapshot: dict[str, Any] = Field(default_factory=dict)
     guardrail_state: dict[str, Any] = Field(default_factory=dict)
     runner_state: dict[str, Any] = Field(default_factory=dict)

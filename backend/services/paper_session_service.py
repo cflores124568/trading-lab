@@ -2,7 +2,7 @@ import json
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import datetime
+from datetime import datetime, timezone
 
 from schemas import CandidateLifecycleStatus, PaperSessionStatus
 from services.candidate_service import (
@@ -251,6 +251,7 @@ def _create_paper_session_for_candidate(
         "last_quote": {},
         "trade_log": [],
         "equity_curve": [float((candidate.get("prop_firm_rules") or {}).get("account_size") or 100_000)],
+        "equity_observations": [],
         "metrics_snapshot": {},
         "guardrail_state": {},
         "runner_state": {},
@@ -341,6 +342,7 @@ def advance_paper_session_bar(
     """
     session = _ensure_session_defaults(_require_paper_session(paper_session_id))
     timestamp = _normalize_timestamp(str(bar["time"]))
+    _start_equity_history(session, timestamp)
     quote = _quote_for_bar(session, bar).as_dict()
     orders = _session_active_orders(session)
     filled_order = None
@@ -375,7 +377,7 @@ def advance_paper_session_bar(
                 closed_trade = _close_position(session, position, float(filled_order["price"]), timestamp)
                 session["trade_log"] = [*(session.get("trade_log") or []), closed_trade]
                 session["current_position"] = {}
-                session["equity_curve"] = [*session.get("equity_curve", []), _realized_equity(session)]
+                _record_equity(session, timestamp, "realized")
             else:
                 session["current_position"] = _open_position(
                     filled_order["side"],
@@ -408,7 +410,7 @@ def advance_paper_session_bar(
         position = _require_open_position(session)
         _mark_position(position, float(bar["close"]), timestamp, session["tick_value"])
         session["current_position"] = position
-        session["equity_curve"] = [*session.get("equity_curve", []), _marked_equity(session)]
+        _record_equity(session, timestamp, "marked")
 
     now = _now()
     session["last_bar_time"] = timestamp
@@ -484,6 +486,7 @@ def execute_paper_session_action(
     execution_price = _price_for_action(action_key, quote, price)
     active_orders = _session_active_orders(session)
     resolved_quantity = round(float(quantity or 1.0), 4)
+    _start_equity_history(session, timestamp)
 
     if action_key in {"lift_ask", "hit_bid"}:
         runner_open_while_paused = (
@@ -500,6 +503,7 @@ def execute_paper_session_action(
                 raise ValueError("That side is already open. Use `mark`, `flatten`, or the opposite action.")
             closed_trade = _close_position(session, position, execution_price, timestamp)
             session["trade_log"] = [*(session.get("trade_log") or []), closed_trade]
+            _record_equity(session, timestamp, "realized")
 
         _set_session_active_orders(session, [])
         session["current_position"] = _open_position(side, execution_price, timestamp, resolved_quantity)
@@ -664,7 +668,7 @@ def execute_paper_session_action(
         mark_price = execution_price if execution_price is not None else quote["reference"]
         _mark_position(position, mark_price, timestamp, session["tick_value"])
         session["current_position"] = position
-        session["equity_curve"] = [*session.get("equity_curve", []), _marked_equity(session)]
+        _record_equity(session, timestamp, "marked")
         summary = note or f"Marked the open {position['side']} position at {mark_price:.2f}."
         payload = {
             "action": action_key,
@@ -696,7 +700,7 @@ def execute_paper_session_action(
             trade = _close_position(session, position, flatten_price, timestamp)
             session["trade_log"] = [*(session.get("trade_log") or []), trade]
             session["current_position"] = {}
-            session["equity_curve"] = [*session.get("equity_curve", []), _realized_equity(session)]
+            _record_equity(session, timestamp, "realized")
             summary = note or f"Flattened the {trade['side']} paper trade at {flatten_price:.2f} for {trade['pnl']:+.2f}."
             payload = {
                 "action": action_key,
@@ -774,13 +778,7 @@ def _force_close_open_position(
     note: str | None = None,
     sync_candidate: bool = True,
 ) -> dict:
-    """Close the live paper position without growing the equity curve.
-
-    The runner uses this at the end of a window so the last candle can be
-    realized instead of left hanging open. It behaves like a normal flatten,
-    but rewrites the last equity point to the realized value so the saved
-    curve still lines up with the final bar.
-    """
+    """Preserve the last mark and record the window's close as a separate event."""
     session = _ensure_session_defaults(_require_paper_session(paper_session_id))
     if not _has_open_position(session):
         return session
@@ -796,11 +794,7 @@ def _force_close_open_position(
     session["trade_log"] = [*(session.get("trade_log") or []), trade]
     session["current_position"] = {}
 
-    realized_equity = _realized_equity(session)
-    if session.get("equity_curve"):
-        session["equity_curve"][-1] = realized_equity
-    else:
-        session["equity_curve"] = [realized_equity]
+    _record_equity(session, timestamp, "realized")
 
     now = _now()
     session["last_bar_time"] = timestamp
@@ -824,7 +818,7 @@ def _force_close_open_position(
                 "trade": trade,
                 "quote": quote,
                 "exit_price": close_price,
-                "realized_equity": realized_equity,
+                "realized_equity": _realized_equity(session),
             },
         )
     )
@@ -1209,8 +1203,7 @@ def _ensure_session_defaults(session: dict) -> dict:
         round(float(value), 2) for value in (session.get("equity_curve") or [account_size])
     ]
     session["runner_state"] = _ensure_runner_state_defaults(session.get("runner_state"))
-    if not session["equity_curve"]:
-        session["equity_curve"] = [account_size]
+    session.setdefault("equity_observations", [])
 
     if _has_open_position(session):
         mark_price = session["current_position"].get("mark_price")
@@ -1222,16 +1215,56 @@ def _ensure_session_defaults(session: dict) -> dict:
                 session["tick_value"],
             )
 
-    session["metrics_snapshot"] = _build_metrics_snapshot(session)
-    session["guardrail_state"] = _build_guardrail_state(session)
+    times = _equity_times(session)
+    session["metrics_snapshot"] = _build_metrics_snapshot(session, times)
+    session["guardrail_state"] = _build_guardrail_state(session, times)
     return session
 
 
-def _build_metrics_snapshot(session: dict) -> dict:
+def _start_equity_history(session: dict, timestamp: str) -> None:
+    # Anchor starting cash to the first market event, never the wall clock
+    # when the user created the session. Never date old, unobserved marks.
+    if (not session["equity_observations"] and not session.get("last_bar_time")
+            and session["equity_curve"] == [_account_size(session)]
+            and not session["trade_log"] and not _has_open_position(session)):
+        session["equity_observations"] = [
+            {"time": timestamp, "basis": "initial", "equity": _account_size(session)}
+        ]
+
+
+def _record_equity(session: dict, timestamp: str, basis: str) -> None:
+    equity = _marked_equity(session) if basis == "marked" else _realized_equity(session)
+    session["equity_curve"].append(equity)
+    session["equity_observations"] = [
+        *session["equity_observations"], {"time": timestamp, "basis": basis, "equity": equity}
+    ]
+
+
+def _equity_times(session: dict) -> list[datetime] | None:
+    observations = session.get("equity_observations") or []
+    curve = session.get("equity_curve") or []
+    if not observations or len(observations) != len(curve):
+        return None
+    times = []
+    for point, value in zip(observations, curve):
+        if point.get("equity") != value:
+            return None
+        try:
+            time = datetime.fromisoformat(point["time"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        time = time.astimezone(timezone.utc) if time.tzinfo else time.replace(tzinfo=timezone.utc)
+        if times and time < times[-1]:
+            return None
+        times.append(time)
+    return times
+
+
+def _build_metrics_snapshot(session: dict, times: list[datetime] | None = None) -> dict:
     account_size = _account_size(session)
     trades = list(session.get("trade_log") or [])
     equity_curve = list(session.get("equity_curve") or [account_size])
-    metrics = calculate_metrics(trades, equity_curve, account_size)
+    metrics = calculate_metrics(trades, equity_curve, account_size, equity_timestamps=times)
     current_position = session.get("current_position") or {}
     metrics["account_size"] = round(account_size, 2)
     metrics["commission"] = round(float(session.get("commission") or 0.0), 2)
@@ -1255,7 +1288,7 @@ def _build_metrics_snapshot(session: dict) -> dict:
     return metrics
 
 
-def _build_guardrail_state(session: dict) -> dict:
+def _build_guardrail_state(session: dict, times: list[datetime] | None = None) -> dict:
     account_size = _account_size(session)
     trades = list(session.get("trade_log") or [])
     equity_curve = list(session.get("equity_curve") or [account_size])
@@ -1264,6 +1297,8 @@ def _build_guardrail_state(session: dict) -> dict:
         trades,
         equity_curve,
         account_size,
+        equity_timestamps=times if times is not None else _equity_times(session),
+        ordered_events=True,
     )
     evaluation["required_prop_pass"] = bool((session.get("guardrails") or {}).get("required_prop_pass"))
     evaluation["realized_equity"] = _realized_equity(session)

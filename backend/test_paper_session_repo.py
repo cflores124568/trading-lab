@@ -20,6 +20,7 @@ class PaperSessionRepoTests(unittest.TestCase):
             "prop_firm_rules": {"account_size": 100_000},
             "guardrails": {},
             "status": "ready",
+            "equity_observations": [{"time": "2026-07-18T00:00:00Z", "equity": 100_000, "basis": "initial"}],
             "current_position": {},
             "active_order": {"order_id": "legacy-order"},
             "last_quote": {"mid": 20_000},
@@ -51,6 +52,13 @@ class PaperSessionRepoTests(unittest.TestCase):
         self.assertEqual(json.loads(values[20]), session["last_quote"])
         self.assertEqual(json.loads(values[23]), session["active_orders"])
         self.assertEqual(json.loads(values[26]), session["runner_state"])
+        columns = sql.split("INSERT INTO paper_sessions (")[1].split(")")[0].split(",")
+        persisted = dict(zip((col.strip() for col in columns), values[:-1], strict=True))
+        result = paper_session_repo._row_to_session(persisted)
+        self.assertEqual(result["equity_observations"], session["equity_observations"])
+        persisted.pop("equity_observations")
+        legacy = paper_session_repo._row_to_session(persisted)
+        self.assertEqual(legacy["equity_observations"], [])
         self.assertIsNone(values[-1])
         self.assertEqual(session["_state_version"], 0)
 

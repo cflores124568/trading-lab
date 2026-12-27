@@ -328,6 +328,7 @@ CREATE TABLE IF NOT EXISTS paper_sessions (
     state_version    BIGINT NOT NULL DEFAULT 0,
     commission       DOUBLE PRECISION NOT NULL DEFAULT 5,
     tick_value       DOUBLE PRECISION NOT NULL DEFAULT 1,
+    equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb,
     current_position JSONB NOT NULL DEFAULT '{}'::jsonb,
     trade_log        JSONB NOT NULL DEFAULT '[]'::jsonb,
     equity_curve     JSONB NOT NULL DEFAULT '[]'::jsonb,

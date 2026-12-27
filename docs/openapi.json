@@ -2380,6 +2380,34 @@
         "title": "PaperDecisionResolutionRequest",
         "type": "object"
       },
+      "PaperEquityObservation": {
+        "properties": {
+          "basis": {
+            "enum": [
+              "initial",
+              "marked",
+              "realized"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "equity": {
+            "title": "Equity",
+            "type": "number"
+          },
+          "time": {
+            "title": "Time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "time",
+          "basis",
+          "equity"
+        ],
+        "title": "PaperEquityObservation",
+        "type": "object"
+      },
       "PaperEventCreate": {
         "properties": {
           "actor": {
@@ -2746,6 +2774,13 @@
               "type": "number"
             },
             "title": "Equity Curve",
+            "type": "array"
+          },
+          "equity_observations": {
+            "items": {
+              "$ref": "#/components/schemas/PaperEquityObservation"
+            },
+            "title": "Equity Observations",
             "type": "array"
           },
           "guardrail_state": {

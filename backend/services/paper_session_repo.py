@@ -80,6 +80,7 @@ def _ensure_paper_sessions_schema(conn) -> None:
                     last_quote       JSONB NOT NULL DEFAULT '{}'::jsonb,
                     trade_log        JSONB NOT NULL DEFAULT '[]'::jsonb,
                     equity_curve     JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb,
                     metrics_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
                     guardrail_state  JSONB NOT NULL DEFAULT '{}'::jsonb,
                     runner_state     JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -129,6 +130,9 @@ def _ensure_paper_sessions_schema(conn) -> None:
             )
             cur.execute(
                 "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS equity_curve JSONB NOT NULL DEFAULT '[]'::jsonb"
+            )
+            cur.execute(
+                "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb"
             )
             cur.execute(
                 "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS runner_state JSONB NOT NULL DEFAULT '{}'::jsonb"
@@ -308,12 +312,12 @@ def save_paper_session(session: dict) -> None:
             volatile_bar_threshold_ticks, volatile_bar_extra_ticks, resting_fill_mode,
             current_position, active_order, last_quote, trade_log, equity_curve,
             active_orders, metrics_snapshot, guardrail_state, runner_state, last_bar_time,
-            last_event_at, created_by, created_at, updated_at
+            last_event_at, created_by, created_at, updated_at, equity_observations
         )
         VALUES (
             %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s,
             %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb,
-            %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s
+            %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb
         )
         ON CONFLICT (paper_session_id) DO UPDATE SET
             candidate_id     = EXCLUDED.candidate_id,
@@ -339,6 +343,7 @@ def save_paper_session(session: dict) -> None:
             last_quote       = EXCLUDED.last_quote,
             trade_log        = EXCLUDED.trade_log,
             equity_curve     = EXCLUDED.equity_curve,
+            equity_observations = EXCLUDED.equity_observations,
             metrics_snapshot = EXCLUDED.metrics_snapshot,
             guardrail_state  = EXCLUDED.guardrail_state,
             runner_state     = EXCLUDED.runner_state,
@@ -389,6 +394,7 @@ def save_paper_session(session: dict) -> None:
                     session.get("created_by", "local-user"),
                     session["created_at"],
                     session["updated_at"],
+                    json.dumps(session.get("equity_observations") or []),
                     expected_version,
                 ],
             )
@@ -560,6 +566,7 @@ def _row_to_session(row) -> dict:
         "last_quote": _maybe_json(row.get("last_quote")) or {},
         "trade_log": _maybe_json(row.get("trade_log")) or [],
         "equity_curve": _maybe_json(row.get("equity_curve")) or [],
+        "equity_observations": _maybe_json(row.get("equity_observations")) or [],
         "metrics_snapshot": _maybe_json(row["metrics_snapshot"]) or {},
         "guardrail_state": _maybe_json(row["guardrail_state"]) or {},
         "runner_state": _maybe_json(row.get("runner_state")) or {},

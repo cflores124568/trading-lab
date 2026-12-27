@@ -911,6 +911,7 @@ export interface PaperSessionResult {
   last_quote: Record<string, unknown>;
   trade_log: Trade[];
   equity_curve: number[];
+  equity_observations: { time: string; basis: "initial" | "marked" | "realized"; equity: number }[];
   metrics_snapshot: Record<string, unknown>;
   guardrail_state: Record<string, unknown>;
   runner_state: PaperRunnerState;
