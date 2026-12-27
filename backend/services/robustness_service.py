@@ -6,6 +6,8 @@ import pandas as pd
 
 from schemas import BacktestRequest
 from services.backtest_service import build_backtest_result
+from services.backtest_repo import infer_commission_per_contract
+from services.execution_model import contract_terms
 from services.data_loader import get_dataset
 
 DEFAULT_MONTE_CARLO_SIMULATIONS = 200
@@ -122,11 +124,12 @@ def _request_from_backtest(backtest: dict) -> tuple[BacktestRequest, list[str]]:
     commission = float(
         run_config.get("commission")
         if run_config.get("commission") is not None
-        else (trades[0].get("commission") if trades and trades[0].get("commission") is not None else 5.0)
+        else infer_commission_per_contract(trades)
     )
-    tick_value = float(run_config.get("tick_value") or 12.5)
-    tick_size = float(run_config.get("tick_size") or 0.25)
-    slippage_ticks = float(run_config.get("slippage_ticks") or 1.0)
+    size, value = contract_terms(backtest.get("symbol"), trades[0] if trades else None, legacy=True)
+    tick_value = float(run_config.get("tick_value") or value)
+    tick_size = float(run_config.get("tick_size") or size)
+    slippage_ticks = float(1.0 if run_config.get("slippage_ticks") is None else run_config["slippage_ticks"])
     stop_loss_ticks = (
         float(run_config.get("stop_loss_ticks"))
         if run_config.get("stop_loss_ticks") is not None
@@ -157,7 +160,7 @@ def _request_from_backtest(backtest: dict) -> tuple[BacktestRequest, list[str]]:
     if not run_config:
         warnings.append(
             "This backtest predates persisted run config, so robustness reruns assume "
-            "`position_size=1`, `tick_size=0.25`, `tick_value=12.5`, and "
+            f"`position_size=1`, `tick_size={tick_size}`, `tick_value={tick_value}`, and "
             "`slippage_ticks=1` unless the saved row says otherwise. Bracket exits stay off."
         )
 

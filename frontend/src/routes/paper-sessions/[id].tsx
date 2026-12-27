@@ -717,8 +717,8 @@ export default function PaperSessionDetailPage() {
     let quantity: number | undefined;
     if (needsQuantity) {
       const nextQuantity = Number(entryQuantity());
-      if (!Number.isFinite(nextQuantity) || nextQuantity <= 0) {
-        setError("Quantity needs to be a real positive number.");
+      if (!Number.isSafeInteger(nextQuantity) || nextQuantity <= 0) {
+        setError("Enter a positive whole number of contracts.");
         return;
       }
       quantity = nextQuantity;
@@ -1464,10 +1464,10 @@ export default function PaperSessionDetailPage() {
                         </Show>
                       </div>
                       <p class="mt-1 text-sm text-stone-300">
-                        Commission: {formatCurrency(entry().commission)}
+                        Commission per {entry().pricing_model === "per_tick" ? "contract" : "position"} · {formatCurrency(entry().commission)}
                       </p>
                       <p class="mt-1 text-sm text-stone-300">
-                        Tick value: {formatCurrency(entry().tick_value)}
+                        {entry().pricing_model === "per_tick" ? "Value per tick" : "Legacy value per point"} · {formatCurrency(entry().tick_value)}
                       </p>
                     </div>
                     <div class="app-subpanel px-4 py-4">

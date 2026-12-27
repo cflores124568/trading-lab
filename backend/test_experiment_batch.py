@@ -94,6 +94,7 @@ class ExperimentBatchTests(unittest.TestCase):
             time_stop_bars=10,
             exit_at_session_end=True,
             commission=2.5,
+            slippage_ticks=0,
         )
 
         with patch.object(experiment_service, "_db_required", return_value=False):
@@ -116,6 +117,7 @@ class ExperimentBatchTests(unittest.TestCase):
         # The DB row mapper has to round-trip those same fields, including
         # null optional columns coming back as pandas NaN.
         hydrated = _row_to_experiment(created)
+        self.assertEqual(hydrated["slippage_ticks"], 0)
         for key in (
             "sizing_mode",
             "risk_per_trade_pct",
@@ -153,7 +155,12 @@ class ExperimentBatchTests(unittest.TestCase):
             self.assertIsNotNone(run["score"])
 
     def test_batched_runs_match_single_backtest_pipeline(self):
-        experiment = _experiment()
+        self._check_against_single(_experiment())
+
+    def test_zero_slippage_batch_matches_single(self):
+        self._check_against_single(dict(_experiment(), slippage_ticks=0, execution_mode="bar"))
+
+    def _check_against_single(self, experiment):
         (_, runs), dataset, dataset_info = self._run_patched(experiment)
 
         # Re-run every plan through the untouched single-run pipeline and

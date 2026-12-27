@@ -2,6 +2,7 @@ import unittest
 
 from schemas import BacktestRunConfig
 from services.backtest_repo import _hydrate_run_config
+from services.robustness_service import _request_from_backtest
 
 
 class BacktestRepoHydrationTests(unittest.TestCase):
@@ -11,6 +12,17 @@ class BacktestRepoHydrationTests(unittest.TestCase):
             "prop_firm_rules": {"account_size": 100_000},
             "trades": [],
         }
+
+    def test_trade_total_becomes_a_rate_and_reruns_keep_free_execution(self):
+        row = dict(self._row({"slippage_ticks": 0}), symbol="MGC", dataset_id="sample",
+                   strategy={"type": "orb"}, prop_firm_rules={"name": "fixture"},
+                   trades=[{"commission": 10, "quantity": 2}])
+        config = _hydrate_run_config(row)
+        self.assertEqual((config["commission"], config["tick_size"], config["tick_value"]), (5, .1, 1))
+        self.assertEqual(_request_from_backtest(row)[0].commission, 5)
+        row["run_config"]["commission"] = 0
+        request, _ = _request_from_backtest(row)
+        self.assertEqual((request.commission, request.slippage_ticks), (0, 0))
 
     def test_hydrates_sizing_and_dynamic_exit_fields(self):
         config = _hydrate_run_config(

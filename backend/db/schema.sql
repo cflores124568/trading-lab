@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS symbols (
     full_name       TEXT        NOT NULL,
     exchange        TEXT        NOT NULL DEFAULT 'CME',
     tick_size       DOUBLE PRECISION NOT NULL DEFAULT 0.25,
-    tick_value      DOUBLE PRECISION NOT NULL DEFAULT 12.50,  -- ES/MES micro = $12.50/pt
+    tick_value      DOUBLE PRECISION NOT NULL DEFAULT 12.50,  -- USD per tick, per contract
     currency        TEXT        NOT NULL DEFAULT 'USD',
     inserted_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -328,6 +328,8 @@ CREATE TABLE IF NOT EXISTS paper_sessions (
     state_version    BIGINT NOT NULL DEFAULT 0,
     commission       DOUBLE PRECISION NOT NULL DEFAULT 5,
     tick_value       DOUBLE PRECISION NOT NULL DEFAULT 1,
+    tick_size        DOUBLE PRECISION NOT NULL DEFAULT 0.25,
+    pricing_model    TEXT NOT NULL DEFAULT 'legacy',
     equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb,
     current_position JSONB NOT NULL DEFAULT '{}'::jsonb,
     trade_log        JSONB NOT NULL DEFAULT '[]'::jsonb,

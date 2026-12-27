@@ -415,7 +415,7 @@ def _row_to_experiment(row) -> dict:
         "time_stop_bars": _maybe_int(row.get("time_stop_bars")),
         "exit_at_session_end": _maybe_bool(row.get("exit_at_session_end")),
         "commission": float(row["commission"]),
-        "slippage_ticks": float(row.get("slippage_ticks") or 1.0) if hasattr(row, "get") else float(row["slippage_ticks"]),
+        "slippage_ticks": float(1.0 if row.get("slippage_ticks") is None else row["slippage_ticks"]),
         "execution_mode": str(row.get("execution_mode") or "bar") if hasattr(row, "get") else str(row["execution_mode"]),
         "spread_ticks": int(row.get("spread_ticks") or 1) if hasattr(row, "get") else int(row["spread_ticks"]),
         "volatile_bar_threshold_ticks": int(row.get("volatile_bar_threshold_ticks") or 0) if hasattr(row, "get") else int(row["volatile_bar_threshold_ticks"]),

@@ -229,13 +229,13 @@ function computePnl(
   entryPrice: number,
   exitPrice: number,
   positionSize: number,
-  tickValue: number,
+  dollarsPerPoint: number,
   commission: number,
 ): number {
   const raw =
     side === "buy"
-      ? (exitPrice - entryPrice) * positionSize * tickValue
-      : (entryPrice - exitPrice) * positionSize * tickValue;
+      ? (exitPrice - entryPrice) * positionSize * dollarsPerPoint
+      : (entryPrice - exitPrice) * positionSize * dollarsPerPoint;
   return round(raw - commission * positionSize);
 }
 
@@ -547,6 +547,7 @@ export function simulateReplaySession(args: {
   stopLossAtr?: number | null;
   atrPeriod?: number;
   commission?: number;
+  /** Replay API and persisted replay tick_value are USD per full price point. */
   tickValue?: number;
   tickSize?: number;
   spreadTicks?: number;
@@ -570,7 +571,7 @@ export function simulateReplaySession(args: {
     stopLossAtr = null,
     atrPeriod = 14,
     commission = 5,
-    tickValue = 1,
+    tickValue: dollarsPerPoint = 1,
     tickSize = DEFAULT_EXECUTION_CONFIG.tickSize,
     spreadTicks = DEFAULT_EXECUTION_CONFIG.spreadTicks,
     volatileBarThresholdTicks = DEFAULT_EXECUTION_CONFIG.volatileBarThresholdTicks,
@@ -589,8 +590,6 @@ export function simulateReplaySession(args: {
     restingFillMode,
   };
 
-  // The replay simulator prices PnL off points, not ticks: tickValue is dollars
-  // per full point (for example $50 for ES, $5 for MES).
   const safeTickSize = tickSize > 0 ? tickSize : DEFAULT_EXECUTION_CONFIG.tickSize;
   const riskSizing = sizingMode === "risk_percent";
   const requireContracts = (value: number, name: string) => {
@@ -698,7 +697,7 @@ export function simulateReplaySession(args: {
       };
     }
 
-    const riskPerContract = stopTicks * safeTickSize * tickValue + commission;
+    const riskPerContract = stopTicks * safeTickSize * dollarsPerPoint + commission;
     const initialRisk = quantity * riskPerContract;
     const initialStopPrice = roundToTick(
       side === "buy" ? entryPrice - stopTicks * safeTickSize : entryPrice + stopTicks * safeTickSize,
@@ -746,7 +745,7 @@ export function simulateReplaySession(args: {
       return null;
     }
 
-    const riskPerContract = stopTicks * safeTickSize * tickValue + commission;
+    const riskPerContract = stopTicks * safeTickSize * dollarsPerPoint + commission;
     if (!Number.isFinite(riskPerContract) || riskPerContract <= 0) {
       return null;
     }
@@ -792,7 +791,7 @@ export function simulateReplaySession(args: {
       position.entryPrice,
       exitPrice,
       position.quantity,
-      tickValue,
+      dollarsPerPoint,
       commission,
     );
     balance = round(balance + pnl);
@@ -1380,7 +1379,7 @@ export function simulateReplaySession(args: {
           markedPosition.entryPrice,
           candle.close,
           markedPosition.quantity,
-          tickValue,
+          dollarsPerPoint,
           commission,
         )
       : 0;
@@ -1458,7 +1457,7 @@ export function simulateReplaySession(args: {
         finalPosition.entryPrice,
         currentCandle.close,
         finalPosition.quantity,
-        tickValue,
+        dollarsPerPoint,
         commission,
       )
     : 0;
@@ -1488,7 +1487,7 @@ export function simulateReplaySession(args: {
       exit_price: currentCandle.close, pnl: finalUnrealizedPnl, status: "closed",
       commission: commission * finalPosition.quantity,
     }] : [];
-    const evidence = assessMffuEvidence(visibleCandles.slice(0, equityCurve.length), [...trades, ...openTrade], equityCurve, initialBalance, propFirmRules, interval, tickValue, symbol);
+    const evidence = assessMffuEvidence(visibleCandles.slice(0, equityCurve.length), [...trades, ...openTrade], equityCurve, initialBalance, propFirmRules, interval, dollarsPerPoint, symbol);
     finalEvaluation.details.mffu_evidence = evidence;
     if (evidence.incomplete || evidence.possible_intrabar_limit) {
       finalEvaluation.passed = false;

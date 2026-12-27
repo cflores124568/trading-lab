@@ -20,6 +20,7 @@ from services.execution_model import (
     DEFAULT_TICK_SIZE,
     DEFAULT_VOLATILE_BAR_EXTRA_TICKS,
     DEFAULT_VOLATILE_BAR_THRESHOLD_TICKS,
+    contract_terms,
     default_execution_config_for_symbol,
     make_resting_order,
     normalize_execution_action,
@@ -52,22 +53,6 @@ from services.paper_session_store import (
 from services.prop_firm_eval import evaluate_prop_firm
 from services.db import after_commit
 
-DEFAULT_TICK_VALUES = {
-    "NQ": 20.0,
-    "MNQ": 2.0,
-    "ES": 50.0,
-    "MES": 5.0,
-    "GC": 10.0,
-    "MGC": 1.0,
-}
-DEFAULT_TICK_SIZES = {
-    "NQ": 0.25,
-    "MNQ": 0.25,
-    "ES": 0.25,
-    "MES": 0.25,
-    "GC": 0.10,
-    "MGC": 0.10,
-}
 OPEN_ACTION_STATUSES = {
     PaperSessionStatus.READY.value,
     PaperSessionStatus.RUNNING.value,
@@ -200,16 +185,15 @@ def create_paper_session_for_candidate(
     # Market metadata has a best-effort fallback, so query it before taking
     # the transaction locks. A failed lookup must not roll back those locks.
     symbol = _require_candidate(candidate_id)["symbol"]
-    tick_value = _resolve_tick_value(symbol)
-    tick_size = _resolve_tick_size(symbol)
+    info = _symbol_metadata(symbol)
     with candidate_paper_transaction(candidate_id):
         return _create_paper_session_for_candidate(
-            candidate_id, actor=actor, name=name, tick_value=tick_value, tick_size=tick_size,
+            candidate_id, actor=actor, name=name, symbol_info=info,
         )
 
 
 def _create_paper_session_for_candidate(
-    candidate_id: str, *, actor: str, name: str | None, tick_value: float, tick_size: float,
+    candidate_id: str, *, actor: str, name: str | None, symbol_info: dict | None,
 ) -> dict:
     candidate = _require_candidate(candidate_id)
     if candidate["lifecycle_status"] == "rejected":
@@ -226,6 +210,8 @@ def _create_paper_session_for_candidate(
 
     now = _now()
     execution_defaults = default_execution_config_for_symbol(candidate["symbol"])
+    tick_size, tick_value = contract_terms(candidate["symbol"], symbol_info)
+    commission = (candidate.get("experiment_snapshot") or {}).get("commission")
     session = {
         "paper_session_id": str(uuid.uuid4()),
         "candidate_id": candidate["candidate_id"],
@@ -238,7 +224,8 @@ def _create_paper_session_for_candidate(
         "prop_firm_rules": candidate.get("prop_firm_rules") or {},
         "guardrails": paper_bot.get("guardrails") or {},
         "status": _paper_bot_to_session_status(paper_bot.get("status")),
-        "commission": 5.0,
+        "commission": 5.0 if commission is None else float(commission),
+        "pricing_model": "per_tick",
         "tick_value": tick_value,
         "tick_size": tick_size,
         "spread_ticks": execution_defaults["spread_ticks"],
@@ -408,7 +395,7 @@ def advance_paper_session_bar(
 
     if _has_open_position(session):
         position = _require_open_position(session)
-        _mark_position(position, float(bar["close"]), timestamp, session["tick_value"])
+        _mark_position(position, float(bar["close"]), timestamp, _dollars_per_point(session))
         session["current_position"] = position
         _record_equity(session, timestamp, "marked")
 
@@ -485,7 +472,9 @@ def execute_paper_session_action(
     quote = _resolve_session_quote(session, price=price)
     execution_price = _price_for_action(action_key, quote, price)
     active_orders = _session_active_orders(session)
-    resolved_quantity = round(float(quantity or 1.0), 4)
+    resolved_quantity = 1.0 if quantity is None else float(quantity)
+    if not resolved_quantity.is_integer() or resolved_quantity < 1:
+        raise ValueError("Paper orders require a positive whole number of contracts.")
     _start_equity_history(session, timestamp)
 
     if action_key in {"lift_ask", "hit_bid"}:
@@ -666,7 +655,7 @@ def execute_paper_session_action(
             raise ValueError("Paper session must be ready, running, or paused before you can mark a position.")
         position = _require_open_position(session)
         mark_price = execution_price if execution_price is not None else quote["reference"]
-        _mark_position(position, mark_price, timestamp, session["tick_value"])
+        _mark_position(position, mark_price, timestamp, _dollars_per_point(session))
         session["current_position"] = position
         _record_equity(session, timestamp, "marked")
         summary = note or f"Marked the open {position['side']} position at {mark_price:.2f}."
@@ -1185,9 +1174,15 @@ def _make_paper_event(
 
 def _ensure_session_defaults(session: dict) -> dict:
     account_size = _account_size(session)
-    session["commission"] = float(session.get("commission") or 5.0)
-    session["tick_value"] = float(session.get("tick_value") or _resolve_tick_value(session.get("symbol")))
-    session["tick_size"] = float(session.get("tick_size") or _resolve_tick_size(session.get("symbol")))
+    session["commission"] = float(5.0 if session.get("commission") is None else session["commission"])
+    session.setdefault("pricing_model", "per_tick")
+    if session.get("tick_value") is None or session.get("tick_size") is None:
+        symbol = session.get("symbol")
+        metadata = dict(_symbol_metadata(symbol) or {})
+        for key in ("tick_size", "tick_value"):
+            if session.get(key) is not None:
+                metadata[key] = session[key]
+        session["tick_size"], session["tick_value"] = contract_terms(symbol, metadata, legacy=True)
     session["spread_ticks"] = int(session.get("spread_ticks") or DEFAULT_SPREAD_TICKS)
     session["volatile_bar_threshold_ticks"] = int(session.get("volatile_bar_threshold_ticks") or DEFAULT_VOLATILE_BAR_THRESHOLD_TICKS)
     session["volatile_bar_extra_ticks"] = int(session.get("volatile_bar_extra_ticks") or DEFAULT_VOLATILE_BAR_EXTRA_TICKS)
@@ -1212,7 +1207,7 @@ def _ensure_session_defaults(session: dict) -> dict:
                 session["current_position"],
                 float(mark_price),
                 session["current_position"].get("last_mark_time") or session["current_position"]["entry_time"],
-                session["tick_value"],
+                _dollars_per_point(session),
             )
 
     times = _equity_times(session)
@@ -1323,7 +1318,7 @@ def _realized_equity(session: dict) -> float:
 
 def _marked_equity(session: dict) -> float:
     current_position = session.get("current_position") or {}
-    commission = float(session.get("commission") or 0.0) if _has_open_position(session) else 0.0
+    commission = _position_commission(session, current_position) if _has_open_position(session) else 0.0
     return round(_realized_equity(session) + float(current_position.get("unrealized_pnl") or 0.0) - commission, 2)
 
 
@@ -1353,23 +1348,30 @@ def _open_position(side: str, price: float, timestamp: str, quantity: float = 1.
     }
 
 
-def _mark_position(position: dict, price: float, timestamp: str, tick_value: float) -> dict:
+def _dollars_per_point(session: dict) -> float:
+    # Existing rows used their stored multiplier directly, even when its
+    # source was a per-tick lookup. Preserve the economics of those runs.
+    value = float(session["tick_value"])
+    return value if session["pricing_model"] == "legacy" else value / float(session["tick_size"])
+
+
+def _position_commission(session: dict, position: dict) -> float:
+    rate = float(session["commission"])
+    if session["pricing_model"] == "legacy":
+        return rate
+    return rate * float(position.get("quantity") or position.get("contracts") or 1)
+
+
+def _mark_position(position: dict, price: float, timestamp: str, dollars_per_point: float) -> dict:
     position["mark_price"] = round(price, 4)
     position["last_mark_time"] = timestamp
-    position["unrealized_pnl"] = round(_position_pnl(position, price, tick_value, commission=0.0), 2)
+    position["unrealized_pnl"] = round(_gross_pnl(position, price, dollars_per_point), 2)
     return position
 
 
 def _close_position(session: dict, position: dict, price: float, timestamp: str) -> dict:
-    pnl = round(
-        _position_pnl(
-            position,
-            price,
-            float(session.get("tick_value") or 1.0),
-            commission=float(session.get("commission") or 0.0),
-        ),
-        2,
-    )
+    commission = _position_commission(session, position)
+    pnl = round(_gross_pnl(position, price, _dollars_per_point(session)) - commission, 2)
     return {
         "trade_id": len(session.get("trade_log") or []),
         "entry_time": position["entry_time"],
@@ -1380,18 +1382,15 @@ def _close_position(session: dict, position: dict, price: float, timestamp: str)
         "exit_price": round(float(price), 4),
         "pnl": pnl,
         "status": "closed",
-        "commission": round(float(session.get("commission") or 0.0), 2),
+        "commission": round(commission, 2),
     }
 
 
-def _position_pnl(position: dict, price: float, tick_value: float, *, commission: float) -> float:
+def _gross_pnl(position: dict, price: float, dollars_per_point: float) -> float:
     entry_price = float(position["entry_price"])
     quantity = float(position.get("quantity") or position.get("contracts") or 1)
-    if position["side"] == "buy":
-        pnl = (price - entry_price) * tick_value * quantity
-    else:
-        pnl = (entry_price - price) * tick_value * quantity
-    return pnl - commission
+    direction = 1 if position["side"] == "buy" else -1
+    return direction * (price - entry_price) * dollars_per_point * quantity
 
 
 def _normalize_timestamp(raw: str) -> str:
@@ -1479,36 +1478,14 @@ def _contract_phrase(quantity: float) -> str:
     return f"{label} contract" if rounded == 1 else f"{label} contracts"
 
 
-def _resolve_tick_value(symbol: str | None) -> float:
-    if not symbol:
-        return 1.0
+def _symbol_metadata(symbol: str | None) -> dict | None:
+    """A DB outage can fall back to the known contract specifications."""
+    from services.db import get_symbol_info
 
     try:
-        from services.db import get_symbol_info
-
-        info = get_symbol_info(symbol)
-        if info and info.get("tick_value"):
-            return float(info["tick_value"])
+        return get_symbol_info(symbol) if symbol else None
     except Exception:
-        pass
-
-    return float(DEFAULT_TICK_VALUES.get(symbol.upper(), 1.0))
-
-
-def _resolve_tick_size(symbol: str | None) -> float:
-    if not symbol:
-        return DEFAULT_TICK_SIZE
-
-    try:
-        from services.db import get_symbol_info
-
-        info = get_symbol_info(symbol)
-        if info and info.get("tick_size"):
-            return float(info["tick_size"])
-    except Exception:
-        pass
-
-    return float(DEFAULT_TICK_SIZES.get(symbol.upper(), DEFAULT_TICK_SIZE))
+        return None
 
 
 def _session_status_to_candidate_status(session_status: str, current_status: str | None) -> str:

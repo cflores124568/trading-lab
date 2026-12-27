@@ -2691,7 +2691,7 @@
             "anyOf": [
               {
                 "exclusiveMinimum": 0.0,
-                "type": "number"
+                "type": "integer"
               },
               {
                 "type": "null"
@@ -2846,6 +2846,16 @@
           },
           "paper_session_id": {
             "title": "Paper Session Id",
+            "type": "string"
+          },
+          "pricing_model": {
+            "default": "legacy",
+            "description": "per_tick uses dollars per tick and commission per contract. Legacy uses a point multiplier and a position fee.",
+            "enum": [
+              "legacy",
+              "per_tick"
+            ],
+            "title": "Pricing Model",
             "type": "string"
           },
           "prop_firm_rules": {

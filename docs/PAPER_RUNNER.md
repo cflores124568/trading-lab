@@ -21,7 +21,17 @@ These rules keep the two comparable:
 - **Candidate status:** start, pause, completion and failure all update the
   linked candidate.
 
-### Equity history
+### Pricing and equity history
+
+New paper sessions use `pricing_model=per_tick`. The price move divided by
+`tick_size` gives ticks. Multiplying by `tick_value` and contract count gives
+gross P&L for a long position. Shorts reverse the sign. Commission is a
+round-trip rate per contract. A trade records the total.
+
+Existing sessions keep the `legacy` pricing model. Their stored multiplier
+applies to full points, and commission applies once per position. This keeps
+historical values and open positions on their original basis. Use a fresh
+session for comparisons under the new model.
 
 Paper sessions retain ordered `equity_observations` alongside the numeric
 curve. Each records market time, equity and whether the balance is initial,

@@ -19,18 +19,19 @@ export interface DatabentoSymbol {
   key: string;   // base symbol 
   continuous: string;   // must follow Databento continuous format: (NQ.c.0)
   parquet: string;   // filename must end in .parquet: (NQ_c_0.parquet)
-  tickValue: number;   
+  tickSize: number;
+  tickValue: number; // USD per tick per contract
   exchange: string;
   note?: string;
 }
 
 export const DATABENTO_SYMBOLS: DatabentoSymbol[] = [
-  { label: "NQ  · Nasdaq 100", key: "NQ",  continuous: "NQ.c.0",  parquet: "NQ_c_0.parquet", tickValue: 20.00, exchange: "CME"},
-  { label: "MNQ · Micro Nasdaq 100", key: "MNQ", continuous: "MNQ.c.0", parquet: "MNQ_c_0.parquet", tickValue:  2.00, exchange: "CME"},
-  { label: "ES  · S&P 500", key: "ES",  continuous: "ES.c.0",  parquet: "ES_c_0.parquet", tickValue: 50.00, exchange: "CME"},
-  { label: "MES · Micro S&P 500", key: "MES", continuous: "MES.c.0", parquet: "MES_c_0.parquet", tickValue:  5.00, exchange: "CME"},
-  { label: "GC  · Gold", key: "GC",  continuous: "GC.c.0",  parquet: "GC_c_0.parquet",  tickValue: 10.00, exchange: "COMEX", note: "There are only 88,130 bars from 2019-01-02 2026-03-19 since GC volume trades on COMEX, not Globex. Ill have to find GC elsewhere"},
-  { label: "MGC · Micro Gold", key: "MGC", continuous: "MGC.c.0", parquet: "MGC_c_0.parquet", tickValue:  1.00, exchange: "COMEX" },
+  { label: "NQ  · Nasdaq 100", key: "NQ",  continuous: "NQ.c.0",  parquet: "NQ_c_0.parquet", tickSize: 0.25, tickValue: 5.00, exchange: "CME"},
+  { label: "MNQ · Micro Nasdaq 100", key: "MNQ", continuous: "MNQ.c.0", parquet: "MNQ_c_0.parquet", tickSize: 0.25, tickValue: 0.50, exchange: "CME"},
+  { label: "ES  · S&P 500", key: "ES",  continuous: "ES.c.0",  parquet: "ES_c_0.parquet", tickSize: 0.25, tickValue: 12.50, exchange: "CME"},
+  { label: "MES · Micro S&P 500", key: "MES", continuous: "MES.c.0", parquet: "MES_c_0.parquet", tickSize: 0.25, tickValue: 1.25, exchange: "CME"},
+  { label: "GC  · Gold", key: "GC",  continuous: "GC.c.0",  parquet: "GC_c_0.parquet",  tickSize: 0.10, tickValue: 10.00, exchange: "COMEX", note: "There are only 88,130 bars from 2019-01-02 2026-03-19 since GC volume trades on COMEX, not Globex. Ill have to find GC elsewhere"},
+  { label: "MGC · Micro Gold", key: "MGC", continuous: "MGC.c.0", parquet: "MGC_c_0.parquet", tickSize: 0.10, tickValue: 1.00, exchange: "COMEX" },
 ];
 
 export const DEFAULT_DATABENTO_SYMBOL = DATABENTO_SYMBOLS[0]; 

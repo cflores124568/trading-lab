@@ -1009,6 +1009,10 @@ class PaperSessionBase(BaseModel):
     prop_firm_rules: PropFirmRules
     guardrails: dict[str, Any] = Field(default_factory=dict)
     status: PaperSessionStatus = Field(default=PaperSessionStatus.DRAFT)
+    pricing_model: Literal["legacy", "per_tick"] = Field(
+        default="legacy",
+        description="per_tick uses dollars per tick and commission per contract. Legacy uses a point multiplier and a position fee.",
+    )
     commission: float = Field(default=5.0, ge=0)
     tick_value: float = Field(default=1.0, gt=0)
     tick_size: float = Field(default=0.25, gt=0)
@@ -1047,7 +1051,7 @@ class PaperSessionExecutionRequest(BaseModel):
     price: Optional[float] = Field(default=None, gt=0)
     stop_price: Optional[float] = Field(default=None, gt=0)
     target_price: Optional[float] = Field(default=None, gt=0)
-    quantity: Optional[float] = Field(default=None, gt=0)
+    quantity: Optional[int] = Field(default=None, gt=0)
     filled_at: Optional[str] = None
     actor: str = Field(default="local-user")
     note: Optional[str] = None

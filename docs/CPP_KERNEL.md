@@ -28,6 +28,9 @@ position, so Python runs those itself until you rebuild it.
 
 ## Position Sizing
 
+- The contract's `tick_size` is the price increment. Its `tick_value` is USD
+  per tick per contract. Replay converts this to USD per point by dividing
+  by `tick_size` once when loading a symbol or cloning a backtest.
 - `position_size` is always a whole number of contracts. The Python wrapper
   accepts an integral float like `2.0` for old callers but rejects `2.5`.
 - Fixed sizing uses `position_size` directly. Risk sizing uses

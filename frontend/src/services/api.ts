@@ -898,6 +898,7 @@ export interface PaperSessionResult {
   prop_firm_rules: PropFirmRules;
   guardrails: Record<string, unknown>;
   status: PaperSessionStatus;
+  pricing_model: "legacy" | "per_tick";
   commission: number;
   tick_value: number;
   tick_size?: number;

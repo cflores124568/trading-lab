@@ -81,6 +81,7 @@ def _ensure_paper_sessions_schema(conn) -> None:
                     trade_log        JSONB NOT NULL DEFAULT '[]'::jsonb,
                     equity_curve     JSONB NOT NULL DEFAULT '[]'::jsonb,
                     equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    pricing_model    TEXT NOT NULL DEFAULT 'legacy',
                     metrics_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
                     guardrail_state  JSONB NOT NULL DEFAULT '{}'::jsonb,
                     runner_state     JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -133,6 +134,9 @@ def _ensure_paper_sessions_schema(conn) -> None:
             )
             cur.execute(
                 "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS equity_observations JSONB NOT NULL DEFAULT '[]'::jsonb"
+            )
+            cur.execute(
+                "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS pricing_model TEXT NOT NULL DEFAULT 'legacy'"
             )
             cur.execute(
                 "ALTER TABLE paper_sessions ADD COLUMN IF NOT EXISTS runner_state JSONB NOT NULL DEFAULT '{}'::jsonb"
@@ -312,12 +316,12 @@ def save_paper_session(session: dict) -> None:
             volatile_bar_threshold_ticks, volatile_bar_extra_ticks, resting_fill_mode,
             current_position, active_order, last_quote, trade_log, equity_curve,
             active_orders, metrics_snapshot, guardrail_state, runner_state, last_bar_time,
-            last_event_at, created_by, created_at, updated_at, equity_observations
+            last_event_at, created_by, created_at, updated_at, equity_observations, pricing_model
         )
         VALUES (
             %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s,
             %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb,
-            %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb
+            %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s, %s, %s, %s, %s, %s::jsonb, %s
         )
         ON CONFLICT (paper_session_id) DO UPDATE SET
             candidate_id     = EXCLUDED.candidate_id,
@@ -344,6 +348,7 @@ def save_paper_session(session: dict) -> None:
             trade_log        = EXCLUDED.trade_log,
             equity_curve     = EXCLUDED.equity_curve,
             equity_observations = EXCLUDED.equity_observations,
+            pricing_model    = EXCLUDED.pricing_model,
             metrics_snapshot = EXCLUDED.metrics_snapshot,
             guardrail_state  = EXCLUDED.guardrail_state,
             runner_state     = EXCLUDED.runner_state,
@@ -373,7 +378,7 @@ def save_paper_session(session: dict) -> None:
                     json.dumps(session.get("prop_firm_rules") or {}),
                     json.dumps(session.get("guardrails") or {}),
                     session["status"],
-                    float(session.get("commission") or 5.0),
+                    float(5.0 if session.get("commission") is None else session["commission"]),
                     float(session.get("tick_value") or 1.0),
                     float(session.get("tick_size") or 0.25),
                     int(session.get("spread_ticks") or 1),
@@ -395,6 +400,7 @@ def save_paper_session(session: dict) -> None:
                     session["created_at"],
                     session["updated_at"],
                     json.dumps(session.get("equity_observations") or []),
+                    session.get("pricing_model", "legacy"),
                     expected_version,
                 ],
             )
@@ -553,7 +559,8 @@ def _row_to_session(row) -> dict:
         "guardrails": _maybe_json(row["guardrails"]) or {},
         "status": row["status"],
         "_state_version": int(row.get("state_version") or 0),
-        "commission": float(row.get("commission") or 5.0),
+        "commission": float(5.0 if row.get("commission") is None else row["commission"]),
+        "pricing_model": row.get("pricing_model") or "legacy",
         "tick_value": float(row.get("tick_value") or 1.0),
         "tick_size": float(row.get("tick_size") or 0.25),
         "spread_ticks": int(row.get("spread_ticks") or 1),

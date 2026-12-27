@@ -7,6 +7,7 @@ from services.execution_model import (
     DEFAULT_SPREAD_TICKS,
     DEFAULT_VOLATILE_BAR_EXTRA_TICKS,
     DEFAULT_VOLATILE_BAR_THRESHOLD_TICKS,
+    contract_terms,
     normalize_backtest_execution_mode,
 )
 
@@ -166,6 +167,7 @@ def _hydrate_run_config(row) -> dict:
     prop_rules = _maybe_json(row["prop_firm_rules"])
     trades = _maybe_json(row["trades"]) or []
 
+    size, value = contract_terms(row.get("symbol"), trades[0] if trades else None, legacy=True)
     if isinstance(raw, dict) and raw:
         raw_position_size = raw.get("position_size") or 1
         return {
@@ -177,9 +179,9 @@ def _hydrate_run_config(row) -> dict:
             "sizing_mode": raw.get("sizing_mode") or "fixed",
             "risk_per_trade_pct": float(raw["risk_per_trade_pct"]) if raw.get("risk_per_trade_pct") is not None else None,
             "max_position_size": max(1, int(raw["max_position_size"])) if raw.get("max_position_size") is not None else None,
-            "commission": float(raw.get("commission") if raw.get("commission") is not None else _infer_trade_commission(trades)),
-            "tick_size": float(raw.get("tick_size") or _infer_trade_tick_size(trades)),
-            "tick_value": float(raw.get("tick_value") or 12.5),
+            "commission": float(raw.get("commission") if raw.get("commission") is not None else infer_commission_per_contract(trades)),
+            "tick_size": float(raw.get("tick_size") or size),
+            "tick_value": float(raw.get("tick_value") or value),
             "slippage_ticks": float(raw.get("slippage_ticks") if raw.get("slippage_ticks") is not None else 1.0),
             "stop_loss_ticks": float(raw.get("stop_loss_ticks")) if raw.get("stop_loss_ticks") is not None else None,
             "take_profit_ticks": float(raw.get("take_profit_ticks")) if raw.get("take_profit_ticks") is not None else None,
@@ -207,9 +209,9 @@ def _hydrate_run_config(row) -> dict:
         "sizing_mode": "fixed",
         "risk_per_trade_pct": None,
         "max_position_size": None,
-        "commission": float(_infer_trade_commission(trades)),
-        "tick_size": float(_infer_trade_tick_size(trades)),
-        "tick_value": 12.5,
+        "commission": float(infer_commission_per_contract(trades)),
+        "tick_size": float(size),
+        "tick_value": float(value),
         "slippage_ticks": 1.0,
         "stop_loss_ticks": None,
         "take_profit_ticks": None,
@@ -228,16 +230,10 @@ def _hydrate_run_config(row) -> dict:
     }
 
 
-def _infer_trade_commission(trades: list[dict]) -> float:
+def infer_commission_per_contract(trades: list[dict]) -> float:
     if trades and trades[0].get("commission") is not None:
-        return float(trades[0]["commission"])
+        return float(trades[0]["commission"]) / max(1, float(trades[0].get("quantity") or 1))
     return 5.0
-
-
-def _infer_trade_tick_size(trades: list[dict]) -> float:
-    if trades and trades[0].get("tick_size") is not None:
-        return float(trades[0]["tick_size"])
-    return 0.25
 
 
 def _maybe_json(value: Any) -> Any:

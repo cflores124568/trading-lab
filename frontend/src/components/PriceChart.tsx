@@ -43,7 +43,7 @@ export interface PriceChartBracket {
   side: "buy" | "sell";
   quantity: number;
   tickSize: number;
-  tickValue: number;
+  dollarsPerPoint: number;
   stopPrice?: number | null;
   targetPrice?: number | null;
   onCommit?: (next: { stopPrice: number; targetPrice: number }) => void;
@@ -559,8 +559,7 @@ export default function PriceChart(props: Props) {
       return;
     }
 
-    const dollarPerPoint =
-      bracket.tickSize > 0 ? bracket.tickValue / bracket.tickSize : 0;
+    const dollarPerPoint = bracket.dollarsPerPoint;
     const qty = bracket.quantity > 0 ? bracket.quantity : 1;
     const sideSign = bracket.side === "buy" ? 1 : -1;
     const { stopPrice, targetPrice } = effectiveBracketPrices(bracket);

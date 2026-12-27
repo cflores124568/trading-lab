@@ -17,6 +17,7 @@ import type { Candle, PropFirmRules, Trade } from "../src/services/api.ts";
 import { buildReplayExecutionAnalytics } from "../src/services/executionAnalytics.ts";
 import { getMffuDrawdown } from "../src/services/mffuDrawdown.ts";
 import { mffuContractLimit } from "../src/services/mffuContracts.ts";
+import { contractPricing } from "../src/services/contractPricing.ts";
 import { assessMffuEvidence, evaluationStatus } from "../src/services/mffuEvidence.ts";
 
 function makeCandles(count: number): Candle[] {
@@ -1242,4 +1243,32 @@ test("mixed replay results aggregate R gains and losses independently of dollar 
   assert.equal(session.metrics.total_r, -0.2143);
   assert.equal(session.metrics.avg_r_multiple, -0.1072);
   assert.equal(session.metrics.r_profit_factor, 0.7857);
+});
+
+test("symbol and backtest tick terms produce identical dollar moves and round-trip fees", () => {
+  for (const [symbol, tick_size, tick_value, gross] of [
+    ["MNQ", .25, .5, 2], ["ES", .25, 12.5, 50], ["GC", .1, 10, 100], ["MGC", .1, 1, 10],
+  ] as const) {
+    const pricing = contractPricing(symbol, { tick_size, tick_value });
+    assert.deepEqual(contractPricing(symbol + ".c.0"), pricing);
+    assert.equal(pricing.dollarsPerPoint, gross);
+    const run = (points: number, quantity: number, commission: number) => simulateReplaySession({
+      candles: [100, 100 + tick_size + points].map((close, i) => ({
+        open: close, high: close, low: close, close, time: (1704897000 + i * 60) as Candle["time"], volume: 1,
+      })),
+      currentIndex: 1, symbol, tickSize: pricing.tickSize, tickValue: pricing.dollarsPerPoint,
+      initialBalance: 100000, positionSize: quantity, commission, spreadTicks: 1, propFirmRules: rules,
+      actions: [
+        { id: "enter", barIndex: 0, type: "buy", createdAt: 1 },
+        { id: "close", barIndex: 1, type: "exit", createdAt: 2 },
+      ],
+    });
+    const winner = run(1, 1, 0);
+    assert.equal(winner.realizedPnl, gross, symbol);
+    const flat = run(0, 2, 5);
+    assert.equal(flat.trades[0].commission, 10);
+    assert.equal(flat.realizedPnl, -10);
+  }
+  assert.equal(contractPricing("MNQ", { tick_size: .25, tick_value: .75 }).dollarsPerPoint, 3);
+  assert.throws(() => contractPricing("MNQ", { tick_size: 0, tick_value: 1 }));
 });

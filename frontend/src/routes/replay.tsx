@@ -1,3 +1,4 @@
+import { contractPricing } from "../services/contractPricing";
 import { A, useNavigate, useParams, useSearchParams } from "@solidjs/router";
 import {
   batch,
@@ -48,7 +49,6 @@ import {
 } from "../components/ReplayControls";
 import {
   BACKTEST_INTERVALS,
-  DATABENTO_SYMBOLS,
   getBackendInterval,
   type Interval,
 } from "../constants";
@@ -112,10 +112,6 @@ const label = "block mb-1 text-xs text-stone-400";
 const section = "app-panel app-panel-section space-y-4";
 const SESSION_LIMIT = 10_000;
 
-const tickValueBySymbol = Object.fromEntries(
-  DATABENTO_SYMBOLS.map((symbol) => [symbol.key, symbol.tickValue]),
-) as Record<string, number>;
-
 type ReplayLaunchConfig = {
   mode: "standalone" | "backtest";
   symbol: SymbolInfo;
@@ -124,7 +120,7 @@ type ReplayLaunchConfig = {
   startDate?: string;
   endDate?: string;
   commission: number;
-  tickValue: number;
+  dollarsPerPoint: number;
   tickSize: number;
   positionSize: number;
   sizingMode: ReplaySizingMode;
@@ -360,6 +356,7 @@ function buildSourceBacktest(backtest: BacktestResult): ReplaySessionSourceBackt
 function resolveReplaySymbolInfo(args: {
   symbol: string;
   loadedSymbols?: SymbolInfo[];
+  savedTerms: Pick<SymbolInfo, "tick_size" | "tick_value">;
   startDate?: string;
   endDate?: string;
 }): SymbolInfo {
@@ -372,8 +369,7 @@ function resolveReplaySymbolInfo(args: {
     symbol: args.symbol,
     full_name: `${args.symbol} saved source`,
     exchange: "Saved",
-    tick_size: 0.25,
-    tick_value: tickValueBySymbol[args.symbol] ?? 1,
+    ...args.savedTerms,
     rows: 0,
     start_date: args.startDate ?? "",
     end_date: args.endDate ?? "",
@@ -876,6 +872,10 @@ export default function ReplayLabPage() {
     const matchedSymbol = resolveReplaySymbolInfo({
       symbol: existing.symbol,
       loadedSymbols,
+      savedTerms: {
+        tick_size: existing.tick_size ?? 0.25,
+        tick_value: existing.tick_value * (existing.tick_size ?? 0.25),
+      },
       startDate: existing.start_date ?? undefined,
       endDate: existing.end_date ?? undefined,
     });
@@ -927,7 +927,7 @@ export default function ReplayLabPage() {
         startDate: existing.start_date ?? undefined,
         endDate: existing.end_date ?? undefined,
         commission: existing.commission,
-        tickValue: existing.tick_value,
+        dollarsPerPoint: existing.tick_value,
         tickSize: existing.tick_size ?? matchedSymbol.tick_size ?? 0.25,
         positionSize: existing.position_size ?? 1,
         ...savedSizing,
@@ -965,16 +965,14 @@ export default function ReplayLabPage() {
     const end = source.replay_context?.end_date ?? undefined;
     const resolvedSymbol = resolveReplaySymbolInfo({
       symbol: replaySymbol,
+      savedTerms: { tick_size: source.run_config.tick_size, tick_value: source.run_config.tick_value },
       loadedSymbols: symbols() ?? [],
       startDate: start,
       endDate: end,
     });
     const sourceMeta = buildSourceBacktest(source);
     const commission = source.run_config?.commission ?? 5;
-    const sourceTickSize = source.run_config?.tick_size ?? resolvedSymbol.tick_size ?? 0.25;
-    const tickValue = source.run_config?.tick_value != null
-      ? source.run_config.tick_value / sourceTickSize
-      : tickValueBySymbol[replaySymbol] ?? resolvedSymbol.tick_value ?? 1;
+    const { tickSize: sourceTickSize, dollarsPerPoint } = contractPricing(replaySymbol, source.run_config, resolvedSymbol);
     const sourcePositionSize = Math.max(
       1,
       Math.floor(source.run_config?.position_size ?? 1),
@@ -1001,7 +999,7 @@ export default function ReplayLabPage() {
           startDate: start,
           endDate: end,
           commission,
-          tickValue,
+          dollarsPerPoint,
           tickSize: sourceTickSize,
           positionSize: sourcePositionSize,
           ...sourceSizing,
@@ -1033,7 +1031,7 @@ export default function ReplayLabPage() {
         startDate: start,
         endDate: end,
         commission,
-        tickValue,
+        dollarsPerPoint,
         tickSize: sourceTickSize,
         positionSize: sourcePositionSize,
         ...sourceSizing,
@@ -1111,7 +1109,7 @@ export default function ReplayLabPage() {
       actions: replayActions(),
       initialBalance: config.propFirmRules.account_size,
       commission: config.commission,
-      tickValue: config.tickValue,
+      tickValue: config.dollarsPerPoint,
       tickSize: config.tickSize,
       positionSize: config.positionSize,
       sizingMode: config.sizingMode,
@@ -1514,7 +1512,7 @@ export default function ReplayLabPage() {
 
     const config = launchConfig();
     const tickSize = config?.tickSize ?? 0.25;
-    const tickValue = config?.tickValue ?? 1;
+    const dollarsPerPoint = config?.dollarsPerPoint ?? 1;
 
     const orders = session?.activeOrders ?? [];
     const stopOrder = orders.find((order) => order.bracket_role === "stop");
@@ -1525,7 +1523,7 @@ export default function ReplayLabPage() {
       side: position.side,
       quantity: position.quantity,
       tickSize,
-      tickValue,
+      dollarsPerPoint,
       referencePrice: session.currentQuote?.reference ?? position.current_price,
       stopPrice: stopOrder?.price ?? null,
       targetPrice: targetOrder?.price ?? null,
@@ -1780,6 +1778,7 @@ export default function ReplayLabPage() {
     setBannerNotice(null);
     batch(() => {
       const executionDefaults = defaultExecutionConfigForSymbol(selectedSymbol.symbol);
+      const { dollarsPerPoint, tickSize } = contractPricing(selectedSymbol.symbol, selectedSymbol);
       setIsReplayActive(false);
       setReviewSnapshot(null);
       setSpeed(8);
@@ -1793,8 +1792,8 @@ export default function ReplayLabPage() {
         startDate: startDate() || undefined,
         endDate: endDate() || undefined,
         commission: 5,
-        tickValue: tickValueBySymbol[selectedSymbol.symbol] ?? selectedSymbol.tick_value ?? 1,
-        tickSize: selectedSymbol.tick_size || 0.25,
+        dollarsPerPoint,
+        tickSize,
         positionSize: positionSize(),
         ...sizing,
         spreadTicks: executionDefaults.spreadTicks,
@@ -1812,8 +1811,8 @@ export default function ReplayLabPage() {
         startDate: startDate() || undefined,
         endDate: endDate() || undefined,
         commission: 5,
-        tickValue: tickValueBySymbol[selectedSymbol.symbol] ?? selectedSymbol.tick_value ?? 1,
-        tickSize: selectedSymbol.tick_size || 0.25,
+        dollarsPerPoint,
+        tickSize,
         positionSize: positionSize(),
         ...sizing,
         spreadTicks: executionDefaults.spreadTicks,
@@ -1842,7 +1841,7 @@ export default function ReplayLabPage() {
       source_backtest: config.sourceBacktest ?? null,
       prop_firm_rules: config.propFirmRules,
       commission: config.commission,
-      tick_value: config.tickValue,
+      tick_value: config.dollarsPerPoint,
       tick_size: config.tickSize,
       position_size: config.positionSize,
       sizing_mode: config.sizingMode,
@@ -2430,7 +2429,7 @@ export default function ReplayLabPage() {
                       <p class="text-xs text-stone-500">
                         <span class="app-data text-stone-300">${config().commission.toFixed(2)}</span> round-trip commission / contract
                         <span class="mx-2 text-stone-700">·</span>
-                        <span class="app-data text-stone-300">${(config().tickValue * config().tickSize).toFixed(2)}</span> tick value
+                        <span class="app-data text-stone-300">${(config().dollarsPerPoint * config().tickSize).toFixed(2)}</span> tick value
                         <span class="mx-2 text-stone-700">·</span>
                         <span class="app-data text-stone-300">{config().sizingMode === "risk_percent"
                           ? `${config().riskPerTradePct}% risk${config().maxPositionSize ? ` · max ${config().maxPositionSize}` : ""}`

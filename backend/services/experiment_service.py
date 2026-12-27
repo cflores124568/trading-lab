@@ -12,6 +12,7 @@ from schemas import (
     Strategy,
 )
 from services.backtest_engine import run_backtest_batch
+from services.execution_model import contract_terms
 from services.mffu_contracts import effective_max_contracts
 from services.backtest_service import (
     complete_backtest_result,
@@ -139,6 +140,7 @@ def run_experiment(experiment: dict) -> tuple[dict, list[dict]]:
             if dataset is None:
                 raise RuntimeError(f"Loaded dataset '{dataset_info['dataset_id']}' is no longer available.")
 
+            tick_size, tick_value = contract_terms(plan["symbol"], dataset_info)
             request = BacktestRequest(
                 dataset_id=dataset_info["dataset_id"],
                 strategy=Strategy(type=experiment["strategy_type"], params=plan["strategy_params"]),
@@ -151,9 +153,9 @@ def run_experiment(experiment: dict) -> tuple[dict, list[dict]]:
                 risk_per_trade_pct=experiment.get("risk_per_trade_pct"),
                 max_position_size=experiment.get("max_position_size"),
                 commission=experiment["commission"],
-                slippage_ticks=experiment.get("slippage_ticks") or 1.0,
-                tick_size=dataset_info.get("tick_size") or 0.25,
-                tick_value=dataset_info.get("tick_value") or 12.5,
+                slippage_ticks=1.0 if experiment.get("slippage_ticks") is None else experiment["slippage_ticks"],
+                tick_size=tick_size,
+                tick_value=tick_value,
                 execution_mode=str(experiment.get("execution_mode") or "bar"),
                 spread_ticks=max(1, int(experiment.get("spread_ticks") or 1)),
                 volatile_bar_threshold_ticks=max(0, int(experiment.get("volatile_bar_threshold_ticks") or 0)),

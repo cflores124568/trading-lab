@@ -25,7 +25,7 @@ import {
   type RobustnessDistribution,
   type Trade,
 } from "../../services/api";
-import { DATABENTO_SYMBOLS } from "../../constants";
+import { contractPricing } from "../../services/contractPricing";
 import ChartIndicatorToggleBar from "../../components/ChartIndicatorToggleBar";
 import EquityCurve, {
   type EquityOverlaySeries,
@@ -121,10 +121,6 @@ interface DashboardCard {
   hint?: string;
   tone?: "default" | "good" | "bad";
 }
-
-const tickValueBySymbol = Object.fromEntries(
-  DATABENTO_SYMBOLS.map((symbol) => [symbol.key, symbol.tickValue]),
-) as Record<string, number>;
 
 const tabOptions: { key: DetailTab; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -1031,9 +1027,15 @@ export default function BacktestDetail() {
   const replayIndex = createMemo(() => clampReplayIndex(currentIndex(), totalBars()));
   const replayProgress = createMemo(() => getReplayProgress(replayIndex(), totalBars()));
   const currentCandle = createMemo<Candle | undefined>(() => (candles.error ? undefined : candles())?.[replayIndex()]);
-  const commission = createMemo(() => (result.error ? undefined : result())?.run_config.commission ?? (result.error ? undefined : result())?.trades[0]?.commission ?? 5);
-  const tickValue = createMemo(() => (result.error ? undefined : result())?.run_config.tick_value ?? tickValueBySymbol[(result.error ? undefined : result())?.symbol ?? ""] ?? 1);
-  const tickSize = createMemo(() => (result.error ? undefined : result())?.run_config.tick_size ?? 0.25);
+  const commission = createMemo(() => {
+    const run = result.error ? undefined : result();
+    const trade = run?.trades[0];
+    return run?.run_config.commission ?? (trade ? trade.commission / (trade.quantity || 1) : 5);
+  });
+  const pricing = createMemo(() => {
+    const run = result.error ? undefined : result();
+    return run && contractPricing(run.symbol ?? "", run.run_config);
+  });
   const tradeEntryIndices = createMemo(() =>
     (candles.error ? undefined : candles()) && (result.error ? undefined : result()) ? getTradeEntryIndices((candles.error ? undefined : candles()) ?? [], (result.error ? undefined : result())?.trades ?? []) : [],
   );
@@ -1105,7 +1107,7 @@ export default function BacktestDetail() {
       ((candles.error ? undefined : candles()) ?? []).map((candle) => Number(candle.time)),
       (candles.error ? undefined : candles()) ?? [],
       backtest.replay_context?.interval,
-      backtest.run_config.tick_value / backtest.run_config.tick_size,
+      pricing()!.dollarsPerPoint,
       backtest.symbol,
     );
   });
@@ -1190,8 +1192,9 @@ export default function BacktestDetail() {
       actions: replayActions(),
       initialBalance: backtest.prop_firm_rules.account_size,
       commission: commission(),
-      tickValue: tickValue(),
-      tickSize: tickSize(),
+      tickValue: pricing()!.dollarsPerPoint,
+      tickSize: pricing()!.tickSize,
+      positionSize: backtest.run_config.position_size,
       spreadTicks: executionDefaults.spreadTicks,
       volatileBarThresholdTicks: executionDefaults.volatileBarThresholdTicks,
       volatileBarExtraTicks: executionDefaults.volatileBarExtraTicks,
@@ -1733,7 +1736,7 @@ export default function BacktestDetail() {
                         <div class="rounded-md border border-stone-800 bg-stone-950/60 px-4 py-3">
                           <p class="text-xs uppercase tracking-[0.18em] text-stone-500">Tick Value</p>
                           <p class="mt-2 font-mono text-lg font-semibold text-stone-100">
-                            ${tickValue().toFixed(2)}
+                            ${pricing()!.tickValue.toFixed(2)}
                           </p>
                         </div>
                       </div>

@@ -1,6 +1,7 @@
 import unittest
 
 from services.execution_model import (
+    contract_terms,
     default_execution_config_for_symbol,
     make_resting_order,
     normalize_backtest_execution_mode,
@@ -13,6 +14,15 @@ from services.execution_model import (
 
 
 class ExecutionModelTests(unittest.TestCase):
+    def test_contract_terms_prefer_metadata_and_only_infer_known_symbols(self):
+        self.assertEqual(contract_terms("MNQ.c.0"), (.25, .50))
+        self.assertEqual(contract_terms("GC_c_0"), (.10, 10))
+        self.assertEqual(contract_terms("MNQ", {"tick_size": .1, "tick_value": 7}), (.1, 7))
+        with self.assertRaises(ValueError):
+            contract_terms("unknown")
+        with self.assertRaises(ValueError):
+            contract_terms("MNQ", {"tick_size": 0})
+
     def test_backtest_execution_mode_falls_back_to_bar(self):
         self.assertEqual(normalize_backtest_execution_mode("synthetic_quotes"), "synthetic_quotes")
         self.assertEqual(normalize_backtest_execution_mode("BAR"), "bar")

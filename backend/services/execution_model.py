@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 from typing import Any
 
 
 DEFAULT_TICK_SIZE = 0.25
+# (price increment, USD per increment per contract), matching db/schema.sql.
+CONTRACT_TERMS = {
+    "NQ": (.25, 5.0), "MNQ": (.25, .50), "ES": (.25, 12.50),
+    "MES": (.25, 1.25), "GC": (.10, 10.0), "MGC": (.10, 1.0),
+}
+
 DEFAULT_BACKTEST_EXECUTION_MODE = "bar"
 BACKTEST_EXECUTION_MODES = {"bar", "synthetic_quotes"}
 DEFAULT_SPREAD_TICKS = 1
@@ -91,6 +98,23 @@ def normalize_execution_action(action: str) -> str:
 def round_to_tick(price: float, tick_size: float) -> float:
     safe_tick = tick_size if tick_size > 0 else DEFAULT_TICK_SIZE
     return round(round(float(price) / safe_tick) * safe_tick, 10)
+
+
+def contract_terms(symbol: str | None, metadata: dict | None = None, *, legacy=False) -> tuple[float, float]:
+    """Resolve price increment and USD per tick together. Only old runs have generic defaults."""
+    source = metadata or {}
+    size, value = source.get("tick_size"), source.get("tick_value")
+    if size is None or value is None:
+        fallback = CONTRACT_TERMS.get(normalize_symbol_root(symbol))
+        if fallback is None and not legacy:
+            raise ValueError(f"Missing tick size or tick value for {symbol}.")
+        default_size, default_value = fallback or (DEFAULT_TICK_SIZE, 12.5)
+        size = default_size if size is None else size
+        value = default_value if value is None else value
+    size, value = float(size), float(value)
+    if not all(math.isfinite(term) and term > 0 for term in (size, value)):
+        raise ValueError(f"Invalid tick size or tick value for {symbol}.")
+    return size, value
 
 
 def normalize_symbol_root(symbol: str | None) -> str:

@@ -48,6 +48,7 @@ class PaperSessionDefaultTests(unittest.TestCase):
             "interval": "1min",
             "strategy_type": "ema_crossover",
             "strategy_params": {},
+            "experiment_snapshot": {"commission": 0},
             "prop_firm_rules": {"account_size": 100_000},
             "lifecycle_status": "approved",
             "paper_bot": {"paper_bot_id": "bot-1", "status": "ready", "guardrails": {}},
@@ -83,6 +84,9 @@ class PaperSessionDefaultTests(unittest.TestCase):
             session = paper_session_service.create_paper_session_for_candidate("cand-1", actor="test")
 
         self.assertEqual(session["spread_ticks"], 2)
+        self.assertEqual(session["pricing_model"], "per_tick")
+        self.assertEqual((session["tick_size"], session["tick_value"]), (.25, 5))
+        self.assertEqual(session["commission"], 0)
         self.assertEqual(session["volatile_bar_threshold_ticks"], 12)
         self.assertEqual(session["volatile_bar_extra_ticks"], 1)
         self.assertEqual(session["resting_fill_mode"], "touch")
