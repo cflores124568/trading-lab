@@ -1,3 +1,4 @@
+import { visibleChartCandles } from "../services/chartCandles";
 import { formatCandleTime } from "../services/tradeFormatting";
 import { barSeconds, candleAt, overlappingBars, type ChartLinks } from "../services/chartLinks";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
@@ -133,72 +134,6 @@ function buildVolumeValueMap(points: VolumeHistogramPoint[]): Map<number, number
   return new Map(points.map((point) => [Number(point.time), point.value]));
 }
 
-function median(values: number[]): number | undefined {
-  if (values.length === 0) {
-    return undefined;
-  }
-
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-
-  if (sorted.length % 2 === 0) {
-    return (sorted[middle - 1] + sorted[middle]) / 2;
-  }
-
-  return sorted[middle];
-}
-
-function sanitizeCandles(candles: Candle[]): Candle[] {
-  const structurallyValid = candles.filter((candle) => {
-    const values = [candle.open, candle.high, candle.low, candle.close, candle.volume];
-    if (values.some((value) => !Number.isFinite(value))) {
-      return false;
-    }
-
-    if (candle.open <= 0 || candle.high <= 0 || candle.low <= 0 || candle.close <= 0) {
-      return false;
-    }
-
-    if (candle.high < candle.low) {
-      return false;
-    }
-
-    return true;
-  });
-
-  if (structurallyValid.length <= 2) {
-    return structurallyValid;
-  }
-
-  const medianClose = median(structurallyValid.map((candle) => candle.close));
-  if (!medianClose || !Number.isFinite(medianClose) || medianClose <= 0) {
-    return structurallyValid;
-  }
-
-  const lowerBound = medianClose * 0.2;
-  const upperBound = medianClose * 5;
-
-  const withoutPriceSpikes = structurallyValid.filter((candle) => {
-    if (
-      candle.open < lowerBound ||
-      candle.open > upperBound ||
-      candle.high < lowerBound ||
-      candle.high > upperBound ||
-      candle.low < lowerBound ||
-      candle.low > upperBound ||
-      candle.close < lowerBound ||
-      candle.close > upperBound
-    ) {
-      return false;
-    }
-
-    // If a bar spans more than 100% of price in one step, it's almost certainly junk.
-    return (candle.high - candle.low) / candle.close <= 1;
-  });
-
-  return withoutPriceSpikes.length > 0 ? withoutPriceSpikes : structurallyValid;
-}
-
 export default function PriceChart(props: Props) {
   let container!: HTMLDivElement;
   let chart: IChartApi | undefined;
@@ -210,24 +145,10 @@ export default function PriceChart(props: Props) {
   const indicatorSettings = createMemo(() =>
     normalizePriceChartIndicatorSettings(props.indicators),
   );
-  const sanitizedCandles = createMemo(() => sanitizeCandles(props.candles));
-  const candleByTime = createMemo(() => new Map(sanitizedCandles().map((candle) => [Number(candle.time), candle])));
-  const indicatorSeries = createMemo(() => buildPriceChartIndicatorSeries(sanitizedCandles()));
+  const visibleCandles = createMemo(() => visibleChartCandles(props.candles, props.visibleIndex));
+  const candleByTime = createMemo(() => new Map(visibleCandles().map((candle) => [Number(candle.time), candle])));
+  const indicatorSeries = createMemo(() => buildPriceChartIndicatorSeries(visibleCandles()));
   const indicatorLegendMode = createMemo(() => props.indicatorLegend ?? "compact");
-  const visibleCandles = createMemo(() => {
-    const candles = sanitizedCandles();
-    const totalCandles = candles.length;
-    if (totalCandles === 0) {
-      return [];
-    }
-
-    const endIndex =
-      props.visibleIndex === undefined
-        ? totalCandles - 1
-        : Math.min(Math.max(props.visibleIndex, 0), totalCandles - 1);
-
-    return candles.slice(0, endIndex + 1);
-  });
   const activeCandle = createMemo(() => {
     const candles = visibleCandles();
     if (candles.length === 0) {
@@ -413,7 +334,10 @@ export default function PriceChart(props: Props) {
   const syncLine = (target: ISeriesApi<"Line"> | undefined, points: IndicatorLinePoint[], cutoff: number) => {
     if (!target) return;
     let writer = lineWriters.get(target);
-    if (!writer) { writer = createSeriesSynchronizer<IndicatorLinePoint>(target); lineWriters.set(target, writer); }
+    if (!writer) {
+      writer = createSeriesSynchronizer<IndicatorLinePoint>(target, (a, b) => a.time === b.time && a.value === b.value);
+      lineWriters.set(target, writer);
+    }
     writer(points, visiblePointCount(points, cutoff));
   };
   const latestVisibleValue = (points: IndicatorLinePoint[], lastVisibleTime: Time | undefined) =>
@@ -448,14 +372,14 @@ export default function PriceChart(props: Props) {
 
     const nextVisibleCandles = visibleCandles();
     if (nextVisibleCandles.length === 0) {
-      syncCandles?.(sanitizedCandles(), 0);
+      syncCandles?.(visibleCandles(), 0);
       markersPlugin?.setMarkers([]);
       for (const writer of lineWriters.values()) writer(emptyLine);
       volumeWriter?.(emptyVolume);
       return;
     }
 
-    syncCandles?.(sanitizedCandles(), nextVisibleCandles.length);
+    syncCandles?.(nextVisibleCandles);
 
     if (props.followLatest && isFollowingLatest()) {
       // Keep live replay pinned only while the user is already following.
@@ -1039,7 +963,9 @@ export default function PriceChart(props: Props) {
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    volumeWriter = createSeriesSynchronizer<VolumeHistogramPoint>(volumeSeries);
+    volumeWriter = createSeriesSynchronizer<VolumeHistogramPoint>(
+      volumeSeries, (a, b) => a.time === b.time && a.value === b.value && a.color === b.color,
+    );
     volumeSeries.priceScale().applyOptions({
       scaleMargins: {
         top: 0.78,
@@ -1227,7 +1153,7 @@ export default function PriceChart(props: Props) {
               {hoveredTime() ? "Hover" : "Latest"}
             </span>
             <span class="app-data text-[10px] text-stone-500">
-              {formatLegendTime(sanitizedCandles(), activeCandle()?.time)}
+              {formatLegendTime(visibleCandles(), activeCandle()?.time)}
             </span>
           </div>
 

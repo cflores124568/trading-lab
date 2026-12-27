@@ -60,8 +60,13 @@ const nyTimePartsFormatter = new Intl.DateTimeFormat("en-US", {
   hour12: false,
 });
 
-function cmeSessionKey(time: number): string {
-  const parts = nyTimePartsFormatter.formatToParts(new Date(time * 1000));
+// Replay advances reuse immutable candle objects. Cache only the session of
+// each observed candle so a longer prefix never changes an earlier key.
+const sessionKeys = new WeakMap<Candle, string>();
+function cmeSessionKey(candle: Candle): string {
+  const cached = sessionKeys.get(candle);
+  if (cached) return cached;
+  const parts = nyTimePartsFormatter.formatToParts(new Date(Number(candle.time) * 1000));
   const part = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((entry) => entry.type === type)?.value ?? 0);
 
@@ -76,7 +81,9 @@ function cmeSessionKey(time: number): string {
     base.setUTCDate(base.getUTCDate() + 1);
   }
 
-  return base.toISOString().slice(0, 10);
+  const key = base.toISOString().slice(0, 10);
+  sessionKeys.set(candle, key);
+  return key;
 }
 
 function pushLinePoint(
@@ -129,7 +136,7 @@ function computeSessionAwareVwap(candles: Candle[]): IndicatorLinePoint[] {
   let cumulativeVolume = 0;
 
   for (const candle of candles) {
-    const sessionKey = cmeSessionKey(Number(candle.time));
+    const sessionKey = cmeSessionKey(candle);
     if (sessionKey !== currentSession) {
       currentSession = sessionKey;
       cumulativeTypicalPriceVolume = 0;
@@ -162,7 +169,7 @@ function computeSessionHighLow(candles: Candle[]): {
   let sessionLow = Number.POSITIVE_INFINITY;
 
   for (const candle of candles) {
-    const sessionKey = cmeSessionKey(Number(candle.time));
+    const sessionKey = cmeSessionKey(candle);
     if (sessionKey !== currentSession) {
       currentSession = sessionKey;
       sessionHigh = candle.high;
@@ -191,7 +198,7 @@ function computePreviousDayLevels(candles: Candle[]): {
   const orderedSessions: string[] = [];
 
   for (const candle of candles) {
-    const sessionKey = cmeSessionKey(Number(candle.time));
+    const sessionKey = cmeSessionKey(candle);
     const current = dailyRanges.get(sessionKey);
 
     if (!current) {
@@ -215,7 +222,7 @@ function computePreviousDayLevels(candles: Candle[]): {
   const low: IndicatorLinePoint[] = [];
 
   for (const candle of candles) {
-    const previousRange = previousRangeBySession.get(cmeSessionKey(Number(candle.time)));
+    const previousRange = previousRangeBySession.get(cmeSessionKey(candle));
     if (!previousRange) {
       continue;
     }
