@@ -47,6 +47,10 @@ position, so Python runs those itself until you rebuild it.
 
 ## Dynamic Exit Semantics
 
+- Synthetic quotes at the open use the new open price and the previous
+  completed candle's range for spread widening. Closing quotes use the
+  completed current range. Python runs synthetic quotes for older extensions
+  without `PREVIOUS_BAR_OPEN_SPREAD` until the kernel is rebuilt.
 - ATR brackets use `atr[i - 1]` at entry, so the stop is sized from the last
   completed bar rather than the bar that is still forming. A signal whose ATR
   is missing or non-positive is skipped instead of taking an unhedged trade.

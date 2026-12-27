@@ -29,9 +29,13 @@ _CPP_BATCH_AVAILABLE = _CPP_AVAILABLE and hasattr(_core, "run_backtest_batch")
 # Signals of 2 or -2 close an opposite position without opening one. An older
 # .so would open on them, so those runs use the Python loop until it's rebuilt.
 _CPP_CLOSE_ONLY = _CPP_AVAILABLE and getattr(_core, "CLOSE_ONLY_SIGNALS", False)
+_CPP_CAUSAL_QUOTES = _CPP_AVAILABLE and getattr(_core, "PREVIOUS_BAR_OPEN_SPREAD", False)
 
 
-def _cpp_understands(*signal_arrays) -> bool:
+def _cpp_understands(*signal_arrays, synthetic_quotes=False) -> bool:
+    # Older extensions use the execution bar's future range at the open.
+    if synthetic_quotes and not _CPP_CAUSAL_QUOTES:
+        return False
     return _CPP_CLOSE_ONLY or all((np.abs(np.asarray(s)) <= 1).all() for s in signal_arrays)
 
 
@@ -112,7 +116,7 @@ def run_backtest(
     has_ohlc_range = {"high", "low"} <= set(df.columns)
     needs_ohlc_range = uses_bar_extremes or uses_synthetic_quotes
     if (daily_loss_soft_limit is None and _CPP_AVAILABLE and (has_ohlc_range or not needs_ohlc_range)
-            and _cpp_understands(df["signal"])):
+            and _cpp_understands(df["signal"], synthetic_quotes=uses_synthetic_quotes)):
         try:
             return _run_cpp(
                 df,
@@ -242,7 +246,7 @@ def run_backtest_batch(
     has_ohlc_range = {"high", "low"} <= set(df.columns)
     needs_ohlc_range = uses_bar_extremes or uses_synthetic_quotes
     if (daily_loss_soft_limit is None and _CPP_BATCH_AVAILABLE and (has_ohlc_range or not needs_ohlc_range)
-            and _cpp_understands(*signal_arrays)):
+            and _cpp_understands(*signal_arrays, synthetic_quotes=uses_synthetic_quotes)):
         closes = df["close"].to_numpy(dtype=np.float64)
         try:
             raw_results = _core.run_backtest_batch(
@@ -645,13 +649,14 @@ def _run_python(
             if soft_paused:
                 equity_curve.append(round(balance, 2))
                 continue
-        signal = int(df.iloc[i - 1].get("signal", 0))
+        completed = df.iloc[i - 1]
+        signal = int(completed.get("signal", 0))
         quote = None
         execution_base = _round_to_tick(float(bar["open"]), tick_size)
 
         if execution_mode == "synthetic_quotes":
             quote = _quote_for_execution_open(
-                bar,
+                float(bar["open"]), completed,
                 tick_size=tick_size,
                 spread_ticks=spread_ticks,
                 volatile_bar_threshold_ticks=volatile_bar_threshold_ticks,
@@ -1031,7 +1036,8 @@ def _session_end_flags(index) -> np.ndarray:
 
 
 def _quote_for_execution_open(
-    bar,
+    opening_price: float,
+    completed,
     *,
     tick_size: float,
     spread_ticks: int,
@@ -1040,9 +1046,9 @@ def _quote_for_execution_open(
 ) -> dict:
     synthetic = synthetic_quote_for_bar(
         {
-            "close": float(bar["open"]),
-            "high": float(bar.get("high", bar["open"])),
-            "low": float(bar.get("low", bar["open"])),
+            "close": opening_price,
+            "high": float(completed.get("high", completed["close"])),
+            "low": float(completed.get("low", completed["close"])),
         },
         tick_size=tick_size,
         spread_ticks=spread_ticks,

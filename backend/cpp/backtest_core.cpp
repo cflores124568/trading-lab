@@ -251,7 +251,8 @@ static RunResult run_core(
         Quote  quote{};
         double execution_base;
         if (cfg.use_synthetic_quotes) {
-            quote = synthetic_quote(opens[i], highs[i], lows[i]);
+            // Only the preceding bar has a known range at this open.
+            quote = synthetic_quote(opens[i], highs[i - 1], lows[i - 1]);
             execution_base = quote.reference;
         } else {
             execution_base = round_to_tick(opens[i]);
@@ -783,6 +784,7 @@ py::list run_backtest_batch(
 PYBIND11_MODULE(backtest_core, m) {
     m.doc() = "High-performance backtest kernel (C++17 + pybind11)";
     m.attr("CLOSE_ONLY_SIGNALS") = true;  // Python checks this before sending +2/-2
+    m.attr("PREVIOUS_BAR_OPEN_SPREAD") = true;
 
     m.def(
         "run_backtest_kernel",

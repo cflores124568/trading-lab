@@ -9,6 +9,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+from services import backtest_engine as engine
 from services.backtest_engine import _session_end_flags, run_backtest, run_backtest_batch
 
 
@@ -39,6 +40,23 @@ def _bars(
 
 
 class BacktestEngineBracketTests(unittest.TestCase):
+    def test_synthetic_open_uses_only_previous_range_in_single_and_batch(self):
+        kwargs = dict(execution_mode="synthetic_quotes", tick_size=.25, spread_ticks=1,
+                      volatile_bar_threshold_ticks=10, volatile_bar_extra_ticks=2)
+        for previous_high, current_high, expected in [(101, 101, 100.25), (101, 110, 100.25), (110, 101, 100.50)]:
+            frame = _bars(high=current_high, low=100, close=100)
+            frame.loc[frame.index[0], "high"] = previous_high
+            for native in (True, False):
+                with self.subTest(native=native, previous=previous_high, current=current_high), patch(
+                    "services.backtest_engine._CPP_AVAILABLE", native and engine._CPP_AVAILABLE
+                ), patch("services.backtest_engine._CPP_BATCH_AVAILABLE", native and engine._CPP_BATCH_AVAILABLE):
+                    single = run_backtest(frame, **kwargs)
+                    batch, = run_backtest_batch(frame, [frame.signal.to_numpy()], **kwargs)
+                    self.assertEqual(single["trades"][0]["entry_price"], expected)
+                    self.assertEqual(batch["trades"][0]["entry_price"], expected)
+                    for result in (single, batch):
+                        self.assertEqual(result["trades"][0]["entry_time"], frame.index[1].isoformat())
+
     def test_trade_records_carry_position_size(self):
         df = _bars(high=101.0, low=99.0, close=100.0)
 
@@ -54,6 +72,19 @@ class BacktestEngineBracketTests(unittest.TestCase):
 
         self.assertEqual(len(result["trades"]), 1)
         self.assertEqual(result["trades"][0]["quantity"], 3.0)
+
+    def test_stale_kernel_cannot_price_synthetic_opens(self):
+        frame = _bars(high=110, low=100, close=100)
+        kwargs = dict(execution_mode="synthetic_quotes", volatile_bar_threshold_ticks=10, volatile_bar_extra_ticks=2)
+        with patch.object(engine, "_CPP_CAUSAL_QUOTES", False), patch.object(
+            engine, "_core", create=True
+        ) as kernel:
+            single = run_backtest(frame, **kwargs)
+            batch, = run_backtest_batch(frame, [frame.signal.to_numpy()], **kwargs)
+        self.assertEqual(single["trades"][0]["entry_price"], 100.25)
+        self.assertEqual(single, batch)
+        kernel.run_backtest_kernel.assert_not_called()
+        kernel.run_backtest_batch.assert_not_called()
 
     def test_stop_loss_wins_when_one_bar_hits_both_levels(self):
         df = _bars(high=105.0, low=95.0, close=102.0)
