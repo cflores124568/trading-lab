@@ -783,9 +783,15 @@ def _advance_one_bar_locked(
         decision.status = PaperDecisionStatus.NO_ACTION
 
     for action in actions_to_execute:
+        quantity = None
+        if action in {"buy", "sell"} and policy_mode == PaperPolicyMode.AUTONOMOUS_PAPER:
+            quantity = decision.risk_assessment.order_quantity
+            if quantity is None:
+                raise ValueError("Autonomous paper entry requires an assessed quantity.")
         execute_paper_session_action(
             paper_session_id,
             action=_runner_execution_action(action),
+            quantity=quantity,
             price=None,
             filled_at=bar_time,
             actor=actor,

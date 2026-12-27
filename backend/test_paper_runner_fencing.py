@@ -145,6 +145,29 @@ class PaperRunnerPostgresFencingTests(unittest.TestCase):
         self.assertEqual(len(paper_session_store.list_paper_events(self.session_id)), 1)
         self.assertIsNotNone(paper_session_store.get_paper_session(self.session_id)["last_bar_time"])
 
+    def test_assessed_size_and_timed_drawdown_survive_real_worker_commits(self):
+        self.session["runner_state"]["policy_mode"] = "autonomous_paper"
+        self.session["guardrails"].update(max_position_size=3, autonomous_order_quantity=3)
+        self.session["prop_firm_rules"].update(evaluation_model="mffu_eod", max_drawdown=.04, daily_loss_limit=None)
+        self.session.update(commission=0, tick_size=.25, tick_value=12.5, pricing_model="per_tick")
+        paper_session_service._save_paper_session_any(self.session)
+
+        opened, outcome = self.advance()
+        self.assertEqual(outcome, "stepped")
+        self.assertEqual(opened["current_position"]["quantity"], 3)
+        self.assertEqual(opened["current_position"]["entry_time"], self.now)
+        self.assertEqual(opened["runner_state"]["last_decision"]["risk_assessment"]["order_quantity"], 3)
+
+        self.bar.update(time="2024-01-02T09:31:00+00:00", open=66.75, high=67, low=66, close=66.75)
+        _, outcome = self.advance()
+        self.assertEqual(outcome, "guardrail_breached")
+        saved = paper_session_repo.get_paper_session(self.session_id)
+        self.assertEqual(saved["status"], "failed")
+        self.assertEqual(saved["commission"], 0)
+        self.assertEqual(saved["equity_curve"], [100000, 94975])
+        self.assertEqual(saved["guardrail_state"]["details"]["drawdown_breach_time"], self.bar["time"])
+        self.assertEqual(saved["equity_observations"][-1]["basis"], "marked")
+
     def test_pause_after_worker_read_rejects_stale_bar(self):
         def next_bar(**kwargs):
             self.outside_transaction(lambda: paper_runner_service.pause_historical_runner(self.session_id))

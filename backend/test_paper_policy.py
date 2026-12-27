@@ -136,6 +136,7 @@ class PaperPolicyTests(unittest.TestCase):
                     "interval": "5m",
                     "strategy_type": "ema_crossover",
                     "strategy_params": {},
+                    "guardrails": {"max_position_size": 3, "autonomous_order_quantity": 3},
                     "runner_state": {
                         "mode": "running",
                         "policy_mode": mode,
@@ -178,6 +179,7 @@ class PaperPolicyTests(unittest.TestCase):
                                 assessment_id="risk-1",
                                 decision_id=decision.decision_id,
                                 status=risk_status,
+                                order_quantity=3,
                                 violations=["Emergency kill switch is engaged."] if risk_status == "blocked" else [],
                                 checked_at="2026-07-18T16:00:01+00:00",
                             ),
@@ -190,7 +192,7 @@ class PaperPolicyTests(unittest.TestCase):
                             return_value=session,
                         )
                     )
-                    stack.enter_context(
+                    execution = stack.enter_context(
                         patch.object(
                             paper_runner_service,
                             "execute_paper_session_action",
@@ -233,6 +235,8 @@ class PaperPolicyTests(unittest.TestCase):
                 self.assertEqual(outcome, expected_outcome)
                 self.assertEqual(next_bar_mock.call_args.kwargs["interval"], "5min")
                 self.assertEqual(executed, expected_execution)
+                if executed:
+                    self.assertEqual(execution.call_args.kwargs.get("quantity"), 3)
                 self.assertEqual(session["runner_state"]["last_decision"]["status"], expected_status)
                 self.assertEqual(bool(session["runner_state"]["pending_decision"]), expects_pending)
                 self.assertTrue(any(event["event_type"] == "policy_decision" for event in events))

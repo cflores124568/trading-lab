@@ -26,7 +26,8 @@ These rules keep the two comparable:
 New paper sessions use `pricing_model=per_tick`. The price move divided by
 `tick_size` gives ticks. Multiplying by `tick_value` and contract count gives
 gross P&L for a long position. Shorts reverse the sign. Commission is a
-round-trip rate per contract. A trade records the total.
+round-trip rate per contract. A trade records the total. An approved
+autonomous entry uses the whole contract count in its risk assessment.
 
 Existing sessions keep the `legacy` pricing model. Their stored multiplier
 applies to full points, and commission applies once per position. This keeps

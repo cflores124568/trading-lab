@@ -47,6 +47,18 @@ class PaperRiskServiceTests(unittest.TestCase):
             created_at="2026-07-19T05:00:00+00:00",
         )
 
+    def test_assessment_records_exact_entry_size_and_rejects_invalid_sizes(self):
+        for size, expected in ((3, "approved"), (4, "blocked"), (0, "blocked"), (1.5, "blocked")):
+            with self.subTest(size=size):
+                session = self._session()
+                session["guardrails"].update(max_position_size=3, autonomous_order_quantity=size)
+                assessment = assess_pretrade_risk(
+                    session, self._decision(session), checked_at="2026-07-19T05:00:00+00:00"
+                )
+                self.assertEqual(assessment.status, expected)
+                if expected == "approved":
+                    self.assertEqual(assessment.order_quantity, size)
+
     def test_clean_autonomous_trade_intent_is_approved(self):
         session = self._session()
         assessment = assess_pretrade_risk(

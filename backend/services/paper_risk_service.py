@@ -20,6 +20,9 @@ def assess_pretrade_risk(
     guardrails = dict(session.get("guardrails") or {})
     position = dict(session.get("current_position") or {})
     active_orders = list(session.get("active_orders") or [])
+    # Freeze the checked quantity on the verdict so execution cannot silently
+    # substitute a default or reread a different guardrail during a flip.
+    order_quantity = _order_quantity(guardrails)
 
     checks = [
         _check(
@@ -45,7 +48,7 @@ def assess_pretrade_risk(
         ),
         _market_state_check(session, decision),
         _order_conflict_check(actions, position, active_orders),
-        _exposure_check(actions, position, guardrails),
+        _exposure_check(actions, position, guardrails, order_quantity),
         _session_hours_check(decision.observed_at, guardrails),
     ]
     violations = [check.summary for check in checks if not check.passed]
@@ -53,6 +56,7 @@ def assess_pretrade_risk(
         assessment_id=str(uuid.uuid4()),
         decision_id=decision.decision_id,
         status="blocked" if violations else "approved",
+        order_quantity=order_quantity if any(action in {"buy", "sell"} for action in actions) else None,
         checks=checks,
         violations=violations,
         checked_at=checked_at,
@@ -112,23 +116,32 @@ def _order_conflict_check(
     )
 
 
+def _order_quantity(guardrails: dict[str, Any]) -> int | None:
+    try:
+        value = float(guardrails.get("autonomous_order_quantity", 1))
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return int(value) if value.is_integer() and value > 0 else None
+
+
 def _exposure_check(
     actions: list[str],
     position: dict[str, Any],
     guardrails: dict[str, Any],
+    order_size: int | None,
 ) -> PaperRiskCheck:
     try:
-        max_size = float(guardrails.get("max_position_size") or 1.0)
-        order_size = float(guardrails.get("autonomous_order_quantity") or 1.0)
+        max_size = float(guardrails.get("max_position_size", 1.0))
         current_size = float(position.get("quantity") or position.get("contracts") or 0.0)
     except (TypeError, ValueError):
         max_size = 0.0
-        order_size = 1.0
         current_size = 0.0
 
     opens_position = any(action in {"buy", "sell"} for action in actions)
+    if opens_position and order_size is None:
+        return _check("position_exposure", False, "Order quantity must be a positive whole contract count.", "")
     projected_size = order_size if opens_position else current_size
-    passed = max_size > 0 and order_size > 0 and current_size <= max_size and projected_size <= max_size
+    passed = max_size > 0 and current_size <= max_size and projected_size <= max_size
     return _check(
         "position_exposure",
         passed,

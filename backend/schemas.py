@@ -476,6 +476,7 @@ class PaperRiskAssessment(BaseModel):
     assessment_id: str
     decision_id: str
     status: Literal["approved", "blocked"]
+    order_quantity: Optional[int] = Field(default=None, gt=0)
     checks: List[PaperRiskCheck] = Field(default_factory=list)
     violations: List[str] = Field(default_factory=list)
     checked_at: str

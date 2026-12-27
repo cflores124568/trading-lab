@@ -550,6 +550,7 @@ export interface PaperRiskCheck {
 }
 
 export interface PaperRiskAssessment {
+  order_quantity?: number | null;
   assessment_id: string;
   decision_id: string;
   status: "approved" | "blocked";
