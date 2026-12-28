@@ -216,13 +216,13 @@ def _normalise_loaded_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 def _slice_and_resample_frame(
     df: pd.DataFrame,
-    interval: str,
+    interval: str | None,
     source: str | None,
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> pd.DataFrame:
     """Build candles, then pick them by start time so a range never cuts one short."""
-    if interval not in ("1min", source) and not df.empty:
+    if interval and interval != source and not df.empty:
         df = resample_ohlcv(df, interval, source)
     if start_date:
         df = df.loc[start_date:]
@@ -493,7 +493,7 @@ def load_parquet(
 
 def get_candles(
     dataset_id: str,
-    interval: str = "1min",
+    interval: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
     limit: int | None = None,
@@ -504,7 +504,7 @@ def get_candles(
     is unix seconds, what the chart library wants, not ISO strings. Resamples on the
     fly if the requested interval is bigger than the stored resolution, slices by
     candle start time, then applies `limit` to cap the response to the most recent N bars.
-    `1min` means the bars as stored. Raises ValueError if the stored bars don't fit
+    Omit the interval for bars as stored. Raises ValueError if the stored bars don't fit
     whole into the requested candles.
     Nothing gets stored, it's just a read + reshape.
     """
@@ -516,7 +516,7 @@ def get_candles(
         interval = normalise_interval(interval)
  
     source = _NORMALISE_INTERVAL.get(dataset.get("info", {}).get("interval"))
-    df = _slice_and_resample_frame(df, interval or "1min", source, start_date, end_date)
+    df = _slice_and_resample_frame(df, interval, source, start_date, end_date)
  
     if limit is not None and limit > 0:
         df = df.tail(limit)

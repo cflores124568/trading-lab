@@ -26,7 +26,8 @@ the same candle the same way.
 - [Opening range and VWAP entries](docs/SESSION_STRATEGIES.md#session-contract) now
   skip stock market holidays and stop at early closes.
 - Support sessions that run overnight.
-- Tell a scheduled market break apart from missing data.
+- MNQ replay context now checks completed bars against the futures calendar.
+  Extend the distinction between scheduled breaks and missing data to other readers.
 
 ## In progress: AI trader
 

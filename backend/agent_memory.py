@@ -53,6 +53,8 @@ def morning_view(day: date, path: Path = ARCHIVE) -> ContextView | None:
         return None
     picture = view.bigger_picture
     recent = tuple(bar for bar in picture.daily_bars if bar.days_ago <= HISTORY)
+    if len(recent) != HISTORY + 1:
+        return None
     return replace(view, bigger_picture=replace(picture, daily_bars=recent))
 
 

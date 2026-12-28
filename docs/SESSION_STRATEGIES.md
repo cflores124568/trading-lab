@@ -45,9 +45,16 @@ moment on every path, in winter and summer.
 
 A date range picks candles by their start time, in UTC, and every candle is whole.
 If a range ends at 14:30, the 15-minute candle that starts at 14:30 is included
-through 14:44. Give a full time when the exact end matters: for intraday candles, a
-bare end date includes that whole day for parquet and candle requests, but stops at
-midnight for database queries.
+through 14:44. A bare end date includes the whole UTC day for parquet, database
+and paper candle reads. Include a time for an exact inclusive cutoff. Omit
+`interval` on the dataset candle endpoint to read stored bars. An explicit
+`1min` request requires known one-minute bars.
+
+VWAP depends on its starting point. The generic indicator resets at midnight
+on the UTC index. The chart resets at 18:00 New York. ORB and VWAP mean
+reversion start at the configured session open and need that opening bar.
+AI cash replay starts fresh at the cash open. Compare values only when both
+the starting point and the input bars match.
 
 Daily and weekly candles follow the futures trading day, 18:00 to 17:00 New York,
 and are labeled with the date it ends on. Sunday evening belongs to Monday and to

@@ -43,7 +43,7 @@ Rules
 Reply with only a JSON object and nothing else:
 {{"action": "buy, sell, hold or exit", "stop": price or null, "reason": "one or two sentences"}}"""
 
-CONTEXT_PROMPT = """- bigger_picture covers full trading days from 18:00 to 17:00, including overnight. In daily_bars, days_ago 0 is today so far and 1 is the previous day. thirty_minute_bars start at 18:00 last evening. Older days are missing after a quarterly contract change.
+CONTEXT_PROMPT = """- bigger_picture covers full trading days from 18:00 to 17:00, including overnight. In daily_bars, days_ago 0 is today so far and 1 is the previous day. thirty_minute_bars cover completed windows since 18:00 last evening. Incomplete periods and history before a contract change are omitted. Sessions can close early.
 """
 
 

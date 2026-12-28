@@ -223,6 +223,13 @@ def candle_start(interval: str) -> str:
     return f"time_bucket('{bucket}', ts)"
 
 
+def _inclusive_end(value):
+    """A bare date includes that UTC day. Explicit instants stay exact."""
+    if isinstance(value, str) and len(value) == 10 and value[4] == value[7] == "-":
+        return (pd.Timestamp(value, tz="UTC") + pd.Timedelta(days=1, microseconds=-1)).isoformat()
+    return value
+
+
 def candle_range(interval: str, start=None, end=None, after=None) -> tuple[str, str, list]:
     """Return WHERE and HAVING conditions that pick whole candles by start time.
 
@@ -240,6 +247,7 @@ def candle_range(interval: str, start=None, end=None, after=None) -> tuple[str, 
             where_params.append(value)
             having_params.append(value)
     if end:
+        end = _inclusive_end(end)
         where.append(f"ts < %s::timestamptz + INTERVAL '{bucket}'")
         having.append(f"{start_sql} <= %s::timestamptz")
         where_params.append(end)
@@ -276,7 +284,7 @@ def get_ohlcv(
             params.append(start_date)
             date_filter += " AND ts >= %s"
         if end_date:
-            params.append(end_date)
+            params.append(_inclusive_end(end_date))
             date_filter += " AND ts <= %s"
         sql = f"""
             SELECT ts, open, high, low, close, volume
@@ -345,7 +353,7 @@ def get_next_ohlcv_bar(
             params.append(start_date)
         if end_date:
             filters.append("ts <= %s")
-            params.append(end_date)
+            params.append(_inclusive_end(end_date))
         if after_time:
             filters.append("ts > %s")
             params.append(after_time)

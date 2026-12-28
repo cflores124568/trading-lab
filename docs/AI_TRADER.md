@@ -164,7 +164,12 @@ backend/venv/bin/python backend/agent_days.py --report
 
 Add `--context` to also send the [bigger picture](../backend/agent_context.py):
 the previous day's high, low and close, the overnight range, up to 15 daily
-candles and 30-minute candles since 18:00. It has its own prompt version and
+candles and 30-minute candles since 18:00. Context version `day-v4` checks
+minute coverage against the Globex equity schedule, including short days.
+Missing or duplicate minutes invalidate the affected periods. Daily ages
+count scheduled sessions, so a gap cannot turn an older close into yesterday’s
+close. A partial overnight history hides the overnight levels and the
+developing daily candle. The context view has its own prompt version and
 folder, so the same days can be compared with and without it. The stored price
 series jumps at each quarterly contract change, so older candles are dropped
 and the first days after a change have little daily history.

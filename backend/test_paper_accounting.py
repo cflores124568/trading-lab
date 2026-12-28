@@ -31,6 +31,11 @@ class PaperAccountingTests(unittest.TestCase):
         return paper.execute_paper_session_action("test", action=action, price=price, filled_at=when,
                                                   sync_candidate=False, **kwargs)
 
+    def test_manual_fill_does_not_consume_market_bars(self):
+        self.session["last_bar_time"] = START
+        self.action("lift_ask", 200, NEXT)
+        self.assertEqual(self.session["last_bar_time"], START)
+
     def test_intrabar_breach_survives_recovery_and_window_close(self):
         self.action("lift_ask", 200)
         paper.advance_paper_session_bar("test", dict(time=NEXT, open=100, high=100, low=100, close=100))

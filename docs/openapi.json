@@ -8302,9 +8302,15 @@
             "name": "interval",
             "required": false,
             "schema": {
-              "default": "1min",
-              "title": "Interval",
-              "type": "string"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Interval"
             }
           },
           {

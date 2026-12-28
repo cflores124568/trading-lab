@@ -544,6 +544,13 @@ class DatabaseClockTests(ArchiveCase):
                 df = db.get_ohlcv("MNQ", start_date="2023-07-05T13:30:00", end_date="2023-07-05T13:31:00")
                 self.assertEqual([t.isoformat() for t in df.index], ["2023-07-05T13:30:00+00:00", "2023-07-05T13:31:00+00:00"])
 
+                day = "2023-07-05"
+                whole = db.get_ohlcv("MNQ", start_date=day, end_date=day)
+                self.assertEqual(list(whole.index[:2]), list(df.index))
+                self.assertGreater(len(whole), len(df))
+                following = db.get_next_ohlcv_bar("MNQ", after_time=df.index[0].isoformat(), end_date=day)
+                self.assertEqual(following["time"], df.index[1].isoformat())
+
     def test_utc_setting_keeps_other_connection_options(self):
         from psycopg2.extensions import make_dsn
 

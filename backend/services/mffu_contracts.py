@@ -7,15 +7,19 @@ _MINIS = {"ES", "NQ", "YM", "RTY", "GC", "SI", "CL"}
 _ROOT = re.compile(r"^(M2K|MES|MNQ|MYM|MGC|SIL|MCL|RTY|ES|NQ|YM|GC|SI|CL)(?=$|[.=_-]|[FGHJKMNQUVXZ]\d{1,4}$)")
 
 
+def futures_root(symbol: str | None) -> str | None:
+    match = _ROOT.match(str(symbol or "").strip().upper())
+    return match.group(1) if match else None
+
+
 def contract_limit(symbol: str, rules) -> int | None:
     mini = rules.max_mini_contracts
     micro = rules.max_micro_contracts
     if mini is None and micro is None:
         return None
-    match = _ROOT.match(str(symbol or "").strip().upper())
-    if not match:
+    root = futures_root(symbol)
+    if not root:
         raise ValueError("Cannot verify the MFFU contract limit for this symbol; use a supported mini or micro futures symbol.")
-    root = match.group(1)
     limit = micro if root in _MICROS else mini if root in _MINIS else None
     if limit is None or limit < 1:
         raise ValueError(f"{root} is not permitted by this account's contract limits.")

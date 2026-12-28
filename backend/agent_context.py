@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 
-from agent_sessions import ARCHIVE, Candle, _aggregate, _minute
-from market_hours import NY
+from agent_sessions import ARCHIVE, MINUTE, Candle, _aggregate, _minute
+from market_hours import NY, futures_hours
 
 DAYS = 15
 HALF_HOUR = timedelta(minutes=30)
@@ -69,6 +69,12 @@ def _since_contract_change(bars):
     return bars[start:]
 
 
+def _complete(bars, start, end):
+    return (bool(bars) and bars[0].start == start and bars[-1].end == end
+            and len(bars) * MINUTE == end - start
+            and all(a.end == b.start for a, b in zip(bars, bars[1:])))
+
+
 def _view(end, bar):
     return ViewBar(f"{end:%H:%M}", bar.open, bar.high, bar.low, bar.close, bar.volume)
 
@@ -83,30 +89,44 @@ class Background:
                      ("ts_event", "<", opened.replace(tzinfo=None))],
         ).sort_by("ts_event").to_pylist()
         bars = _since_contract_change([_minute(row, row["ts_event"].replace(tzinfo=NY)) for row in rows])
-        days = {key: _aggregate(list(group)) for key, group in groupby(bars, _trading_day) if key < day}
-        self._daily = [days[key] for key in sorted(days)][-DAYS:]
-        overnight = [bar for bar in bars if _trading_day(bar) == day]
-        self._overnight = _aggregate(overnight) if overnight else None
+        groups = {key: list(group) for key, group in groupby(bars, _trading_day)}
+        first = day - timedelta(days=2 * DAYS)
+        schedule = {key: window for year in range(first.year, day.year + 1)
+                    for key, window in futures_hours(year).items() if first <= key <= day}
+        self._daily = []
+        previous = sorted(key for key in schedule if key < day)[-DAYS:]
+        for age, key in enumerate(reversed(previous), 1):
+            history = groups.get(key, [])
+            if _complete(history, *schedule[key]):
+                self._daily.append((age, _aggregate(history)))
+        self._daily.reverse()
+        overnight = groups.get(day, [])
+        complete = day in schedule and _complete(overnight, schedule[day][0], opened)
+        self._overnight = _aggregate(overnight) if complete else None
         self._today = self._overnight
-        self._half_hours = [_view(key + HALF_HOUR, _aggregate(list(group)))
-                            for key, group in groupby(overnight, _half_hour)]
+        self._half_hours = []
+        for key, group in groupby(overnight, _half_hour):
+            minutes = list(group)
+            if _complete(minutes, key, key + HALF_HOUR):
+                self._half_hours.append(_view(key + HALF_HOUR, _aggregate(minutes)))
         self._pending = []
 
     def add(self, minute: Candle):
-        self._today = _aggregate([self._today, minute]) if self._today else minute
+        if self._today:
+            self._today = _aggregate([self._today, minute])
         self._pending.append(minute)
         if minute.end.minute % 30 == 0:
-            self._half_hours.append(_view(minute.end, _aggregate(self._pending)))
+            if _complete(self._pending, minute.end - HALF_HOUR, minute.end):
+                self._half_hours.append(_view(minute.end, _aggregate(self._pending)))
             self._pending = []
 
     def view(self) -> BiggerPicture:
-        last = self._daily[-1] if self._daily else None
+        last = self._daily[-1][1] if self._daily and self._daily[-1][0] == 1 else None
         night = self._overnight
-        candles = [*self._daily, *([self._today] if self._today else [])]
-        newest = 0 if self._today else 1
+        candles = [*self._daily, *([(0, self._today)] if self._today else [])]
         return BiggerPicture(
             last and last.high, last and last.low, last and last.close,
             night and night.high, night and night.low,
-            tuple(DailyBar(len(candles) - 1 - i + newest, b.open, b.high, b.low, b.close, b.volume)
-                  for i, b in enumerate(candles)),
+            tuple(DailyBar(age, b.open, b.high, b.low, b.close, b.volume)
+                  for age, b in candles),
             tuple(self._half_hours))

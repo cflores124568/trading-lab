@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from typing import Any
 
 from schemas import PaperPolicyDecision, PaperRiskAssessment, PaperRiskCheck
@@ -172,7 +172,7 @@ def _session_hours_check(observed_at: str, guardrails: dict[str, Any]) -> PaperR
             "Observation is inside configured autonomous session hours.",
         )
 
-    current = observed.time().replace(tzinfo=None)
+    current = observed.astimezone(timezone.utc).time() if observed.tzinfo else observed.time()
     inside = start <= current <= end if start <= end else current >= start or current <= end
     return _check(
         "session_hours",

@@ -4,7 +4,8 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from schemas import BacktestRequest, PropFirmRules, ResearchTrialCreate, Strategy
+from schemas import BacktestRequest, PropFirmRules, ResearchTrialCreate, Strategy, validate_search_execution
+from services.execution_model import contract_terms
 from services import research_campaign_runtime_repo as runtime_repo
 from services import research_repo
 from services.backtest_service import build_backtest_result
@@ -114,13 +115,19 @@ def execute_search_plan(campaign: dict, plan: dict) -> dict:
         config = plan["execution_config"]
     else:
         config = (campaign.get("search_config") or {}).get("execution_config") or {}
-    rules=PropFirmRules(name="Alpha Lab discovery",daily_loss_limit=None,max_drawdown=1,profit_target=1,consistency_rule=False)
-    request=BacktestRequest(dataset_id=info["dataset_id"],strategy=Strategy(type=plan["strategy_type"],params=plan["strategy_params"]),
-        prop_firm_rules=rules,initial_balance=float(config.get("initial_balance",100000)),position_size=config["position_size"] if "position_size" in config else 1,
-        commission=float(config.get("commission",5)),tick_size=float(config.get("tick_size") or info.get("tick_size") or .25),
-        tick_value=float(config.get("tick_value") or info.get("tick_value") or 1),slippage_ticks=float(config.get("slippage_ticks",1)),
-        execution_mode=str(config.get("execution_mode","bar")),spread_ticks=int(config.get("spread_ticks",1)),
-        volatile_bar_threshold_ticks=int(config.get("volatile_bar_threshold_ticks",0)),volatile_bar_extra_ticks=int(config.get("volatile_bar_extra_ticks",0)))
+    validate_search_execution(config)
+    size, value = contract_terms(campaign["symbol"], info)
+    for key, expected in (("tick_size", size), ("tick_value", value)):
+        if key in config and config[key] != expected:
+            raise ValueError(f"{key} must match {campaign['symbol']} ({expected}).")
+    rules = PropFirmRules(name="Alpha Lab discovery", daily_loss_limit=None, max_drawdown=1,
+                          profit_target=1, consistency_rule=False)
+    request = BacktestRequest(
+        dataset_id=info["dataset_id"],
+        strategy=Strategy(type=plan["strategy_type"], params=plan["strategy_params"]),
+        prop_firm_rules=rules,
+        **{**config, "tick_size": size, "tick_value": value},
+    )
     result=build_backtest_result(dataset,request)
     return {"partition":"development","metrics":result["metrics"],"prop_firm_eval":result["prop_firm_eval"],"run_config":result["run_config"]}
 
