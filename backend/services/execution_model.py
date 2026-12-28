@@ -5,6 +5,8 @@ import math
 import re
 from typing import Any
 
+from services.mffu_contracts import futures_root
+
 
 DEFAULT_TICK_SIZE = 0.25
 # (price increment, USD per increment per contract), matching db/schema.sql.
@@ -127,6 +129,9 @@ def normalize_symbol_root(symbol: str | None) -> str:
     if not symbol:
         return ""
 
+    root = futures_root(symbol)
+    if root:
+        return root
     match = re.match(r"[A-Za-z]+", str(symbol).strip().upper())
     return match.group(0) if match else ""
 

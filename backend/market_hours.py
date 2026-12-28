@@ -23,3 +23,14 @@ def cash_hours(year: int) -> dict:
                        row.market_close.to_pydatetime().astimezone(NY))
         for index, row in schedule.iterrows()
     }
+
+
+@lru_cache(maxsize=32)
+def futures_hours(year: int, calendar_name: str = "CME Globex Equity") -> dict:
+    """Globex sessions keyed by the New York date they close, including short days."""
+    calendar = calendars.get_calendar(calendar_name)
+    schedule = calendar.schedule(date(year, 1, 1), date(year, 12, 31), tz="America/New_York")
+    return {
+        row.Index.date(): (row.market_open.to_pydatetime(), row.market_close.to_pydatetime())
+        for row in schedule.itertuples()
+    }

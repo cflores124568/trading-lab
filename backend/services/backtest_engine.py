@@ -5,7 +5,9 @@ from typing import List
 import math
 import numpy as np
 import pandas as pd
+from market_hours import futures_hours
 from services.execution_model import (
+    normalize_symbol_root,
     DEFAULT_BACKTEST_EXECUTION_MODE,
     DEFAULT_SPREAD_TICKS,
     DEFAULT_VOLATILE_BAR_EXTRA_TICKS,
@@ -240,7 +242,7 @@ def run_backtest_batch(
         else None
     )
     session_flags = (
-        _session_end_flags(df.index) if exit_at_session_end else None
+        _session_end_flags(df.index, df.attrs.get("bar_interval"), df.attrs.get("symbol")) if exit_at_session_end else None
     )
 
     has_ohlc_range = {"high", "low"} <= set(df.columns)
@@ -400,7 +402,7 @@ def _run_cpp(
     highs = df["high"].to_numpy(dtype=np.float64) if "high" in df.columns else closes
     lows = df["low"].to_numpy(dtype=np.float64) if "low" in df.columns else closes
     atr_values = _atr_values(df, atr_period) if _policy_uses_atr(policy) else None
-    session_flags = _session_end_flags(df.index) if policy["exit_at_session_end"] else None
+    session_flags = _session_end_flags(df.index, df.attrs.get("bar_interval"), df.attrs.get("symbol")) if policy["exit_at_session_end"] else None
 
     #Hot loop lives entirely in C++
     raw = _core.run_backtest_kernel(
@@ -559,7 +561,7 @@ def _run_python(
     )
     atr_values = _atr_values(df, atr_period) if uses_atr else None
     session_flags = (
-        _session_end_flags(df.index) if policy["exit_at_session_end"] else None
+        _session_end_flags(df.index, df.attrs.get("bar_interval"), df.attrs.get("symbol")) if policy["exit_at_session_end"] else None
     )
 
     balance      = initial_balance
@@ -1004,35 +1006,31 @@ def _atr_values(df: pd.DataFrame, atr_period: int) -> np.ndarray:
     return df[column].to_numpy(dtype=np.float64)
 
 
-def _session_end_flags(index) -> np.ndarray:
-    """Flag the last bar of each New York futures session.
-
-    The CME day rolls at 18:00 ET, so evening bars belong to the next session.
-    Only intraday data is eligible; a daily bar has no intraday close to flatten
-    against.
-    """
+def _session_end_flags(index, interval=None, symbol=None) -> np.ndarray:
+    """Only an observed bar ending at the scheduled futures close can flatten."""
     if not isinstance(index, pd.DatetimeIndex):
         raise ValueError("exit_at_session_end requires a DatetimeIndex.")
-    if len(index) < 2:
-        raise ValueError("exit_at_session_end needs at least two bars.")
-
-    local = index
-    if local.tz is None:
-        local = local.tz_localize("UTC")
-    local = local.tz_convert("America/New_York")
-
-    gaps = np.diff(local.asi8) / 1e9
-    if np.median(gaps) >= 24 * 60 * 60:
+    if interval:
+        width = pd.Timedelta(interval)
+    elif len(index) >= 2:
+        width = (index[1:] - index[:-1]).min()
+    else:
+        raise ValueError("exit_at_session_end needs a bar interval or at least two bars.")
+    if not pd.Timedelta(0) < width < pd.Timedelta(days=1):
         raise ValueError("exit_at_session_end requires intraday bars.")
 
-    session_key = (local + pd.Timedelta(hours=6)).date
-    last_by_session: dict = {}
-    for position, key in enumerate(session_key):
-        last_by_session[key] = position
-
-    flags = np.zeros(len(index), dtype=np.int32)
-    flags[list(last_by_session.values())] = 1
-    return flags
+    utc = index if index.tz is not None else index.tz_localize("UTC")
+    ends = (utc + width).tz_convert("America/New_York")
+    root = normalize_symbol_root(symbol)
+    if root in {"NQ", "MNQ", "ES", "MES", "GC", "MGC"} and len(ends):
+        calendar = "CMEGlobex_GC" if root in {"GC", "MGC"} else "CME Globex Equity"
+        closes = [close for year in range(ends.min().year, ends.max().year + 1)
+                  for _, close in futures_hours(year, calendar).values()]
+        return ends.isin(closes).astype(np.int32)
+    # Unlabelled frames have no product calendar. Use regular hours only.
+    ends = ends.tz_localize(None)
+    return np.asarray((ends.weekday < 5) & (ends - ends.normalize() == pd.Timedelta(hours=17)),
+                      dtype=np.int32)
 
 
 def _quote_for_execution_open(

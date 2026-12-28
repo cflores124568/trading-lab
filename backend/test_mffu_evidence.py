@@ -110,7 +110,7 @@ class MffuEvidenceTests(unittest.TestCase):
         try:
             with patch.dict(os.environ, {"TZ": "America/Los_Angeles"}), patch("services.data_loader.get_dataset", return_value={"df": frame}):
                 time.tzset()
-                timestamp = get_candles("ignored", interval="1min")[0]["time"]
+                timestamp = get_candles("ignored")[0]["time"]
                 self.assertEqual(timestamp, int(pd.Timestamp("2026-01-05T21:09:00Z").timestamp()))
                 self.assertEqual(_df_to_candles(frame)[0]["time"], timestamp)
         finally:

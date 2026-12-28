@@ -718,7 +718,6 @@ def execute_paper_session_action(
         raise ValueError(f"Unsupported paper session action '{action}'.")
 
     now = _now()
-    session["last_bar_time"] = timestamp
     session["last_quote"] = quote
     session["last_event_at"] = now
     session["updated_at"] = now
@@ -786,7 +785,6 @@ def _force_close_open_position(
     _record_equity(session, timestamp, "realized")
 
     now = _now()
-    session["last_bar_time"] = timestamp
     session["last_quote"] = quote
     session["last_event_at"] = now
     session["updated_at"] = now

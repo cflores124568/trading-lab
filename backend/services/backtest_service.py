@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
@@ -94,6 +94,7 @@ def prepare_backtest_frame(dataset: dict, request: BacktestRequest):
 
     # Session strategies need the actual bar duration, including short slices
     # where inferring it from timestamp gaps would be ambiguous.
+    df.attrs["symbol"] = dataset["info"].get("symbol")
     df.attrs["bar_interval"] = dataset["info"].get("interval")
     df = add_all_indicators(df, request.strategy.params, strategy_type=request.strategy.type)
     return generate_signals(df, request.strategy.type, request.strategy.params)
@@ -306,7 +307,10 @@ def _normalize_time(value) -> str:
         value = value.isoformat()
 
     try:
-        return datetime.fromisoformat(str(value)).isoformat()
+        instant = datetime.fromisoformat(str(value))
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=timezone.utc)
+        return instant.astimezone(timezone.utc).isoformat()
     except ValueError:
         return str(value)
 

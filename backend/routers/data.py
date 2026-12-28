@@ -215,7 +215,7 @@ async def preview_dataset(dataset_id: str, rows: int = Query(default=10, ge=1, l
 @router.get("/{dataset_id}/candles")
 async def get_dataset_candles(
     dataset_id: str,
-    interval: str = Query(default="1min"),
+    interval: str | None = Query(default=None),
     limit: int | None = Query(default=None),
     start_date: str | None = Query(default=None),
     end_date: str | None = Query(default=None),

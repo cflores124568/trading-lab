@@ -1182,6 +1182,7 @@ def _compute_strategy_signal(session: dict, bars: list[dict[str, Any]]) -> int:
     if not strategy_type:
         return 0
 
+    df.attrs["bar_interval"] = session.get("interval")
     enriched = add_all_indicators(df, strategy_params, strategy_type=strategy_type)
     signaled = generate_signals(enriched, strategy_type, strategy_params)
     signal_value = signaled.iloc[-1].get("signal", 0)

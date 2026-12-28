@@ -59,8 +59,11 @@ position, so Python runs those itself until you rebuild it.
   high/low order it cannot know.
 - A candle that tags both the stop and target resolves to the stop.
 - Time stops and session-close exits fill at the bar close, after any bracket
-  check on that bar. `exit_at_session_end` uses the 18:00 ET futures roll and
-  is rejected on daily bars.
+  check on that bar. `exit_at_session_end` requires an intraday bar ending at the
+  scheduled close. ES, MES, NQ and MNQ use the Globex equity calendar. GC and
+  MGC use the gold calendar. Other frames use 17:00 New York on weekdays.
+  A truncated sample can close a position as `end_of_data`. Missing or
+  misaligned closing bars cannot trigger a `session_close` exit.
 - Every trade carries an `exit_reason`: signal flip, stop, target, trailing
   stop, breakeven stop, time stop, session close, or end of data.
 

@@ -491,10 +491,10 @@ class BacktestEngineDynamicExitTests(unittest.TestCase):
                 {"open": 105.0, "high": 105.0, "low": 105.0, "close": 105.0, "signal": 0},
             ],
             [
-                "2024-01-02T09:30:00",
-                "2024-01-02T09:31:00",
-                "2024-01-02T09:32:00",
-                "2024-01-02T09:33:00",
+                "2024-01-02T21:56:00",
+                "2024-01-02T21:57:00",
+                "2024-01-02T21:58:00",
+                "2024-01-02T21:59:00",
                 "2024-01-03T09:30:00",
                 "2024-01-03T09:31:00",
             ],
@@ -511,7 +511,7 @@ class BacktestEngineDynamicExitTests(unittest.TestCase):
         )
 
         trade = result["trades"][0]
-        self.assertEqual(trade["exit_time"], "2024-01-02T09:33:00")
+        self.assertEqual(trade["exit_time"], "2024-01-02T21:59:00")
         self.assertEqual(trade["exit_price"], 105.0)
         self.assertEqual(trade["exit_reason"], "session_close")
 
@@ -522,7 +522,7 @@ class BacktestEngineDynamicExitTests(unittest.TestCase):
                 {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "signal": 0},
                 {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "signal": 0},
             ],
-            pd.date_range("2024-01-02T09:30:00", periods=3, freq="1min"),
+            pd.date_range("2024-01-02T21:56:00", periods=3, freq="1min"),
         )
 
         with self.assertRaises(KeyError):
@@ -535,14 +535,14 @@ class BacktestEngineDynamicExitTests(unittest.TestCase):
                 stop_loss_atr=1.0,
             )
 
-    def test_session_flags_follow_the_six_pm_new_york_roll(self):
+    def test_session_flags_follow_the_regular_new_york_close(self):
         index = pd.DatetimeIndex(
             [
-                "2024-01-02T17:58:00",
-                "2024-01-02T17:59:00",
+                "2024-01-02T16:58:00",
+                "2024-01-02T16:59:00",
                 "2024-01-02T18:00:00",
                 "2024-01-02T18:01:00",
-                "2024-01-03T17:59:00",
+                "2024-01-03T16:59:00",
             ],
             tz="America/New_York",
         )

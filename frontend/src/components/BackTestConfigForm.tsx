@@ -884,7 +884,7 @@ export default function BackTestConfigForm() {
                 <span>
                   <span class="block text-sm text-stone-200">Flatten at session close</span>
                   <span class="block text-xs text-stone-500">
-                    Market-on-close at the last bar of each 18:00 ET futures session. Intraday bars only.
+                    Exit on an intraday bar ending at the scheduled futures close. Missing close bars do not trigger this exit.
                   </span>
                 </span>
               </label>
