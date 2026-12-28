@@ -98,6 +98,14 @@ tests for its assumptions.
 A passing trial is frozen before anyone sees its holdout result. That result can
 be recorded once, is shown separately and never changes the validation ranking.
 
+## Search execution settings
+
+Search uses the backtest run configuration, including stops, targets and
+sizing. Unsupported keys fail validation. Tick size and dollars per tick
+come from the selected contract. If an older plan supplies conflicting
+terms, the trial fails with the expected value. Review the settings before
+queuing a fresh campaign. Historical trials keep their original results.
+
 ## Agent-proposed strategies
 
 An outside agent can propose a strategy with its rationale. Proposals are

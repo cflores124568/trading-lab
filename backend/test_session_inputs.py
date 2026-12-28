@@ -1,10 +1,13 @@
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import unittest
 
 import pandas as pd
 
+from schemas import ResearchCampaignQueueRequest
 from services import backtest_engine, data_loader, db, paper_risk_service, paper_runner_service
+from services import research_search_worker as worker
 from services.backtest_service import _trade_happened_by
 from services.execution_model import normalize_symbol_root
 from services.indicators import add_all_indicators
@@ -37,6 +40,27 @@ class SessionInputs(unittest.TestCase):
     def test_contract_roots(self):
         assert normalize_symbol_root("MNQZ26") == "MNQ"
         assert normalize_symbol_root("M2KH27") == "M2K"
+
+    def test_effective_search(self):
+        now = datetime.now(timezone.utc)
+        campaign = dict(symbol="MNQZ26", interval="5min", partitions=[
+            dict(partition_name="development", start_time=now, end_time=now)])
+        plan = dict(strategy_type="orb", strategy_params={}, execution_config={"stop_loss_ticks": 8})
+        with patch.object(worker, "load_from_db", return_value={"dataset_id": "test"}), \
+             patch.object(worker, "get_dataset", return_value={}), \
+             patch.object(worker, "build_backtest_result", return_value=dict(metrics={}, prop_firm_eval={}, run_config={})) as build:
+            worker.execute_search_plan(campaign, plan)
+            request = build.call_args.args[1]
+            self.assertEqual((request.stop_loss_ticks, request.tick_size, request.tick_value), (8, .25, .5))
+            plan["execution_config"]["tick_value"] = 20
+            with self.assertRaisesRegex(ValueError, "tick_value must match"):
+                worker.execute_search_plan(campaign, plan)
+            build.assert_called_once()
+
+    def test_unsupported_setting(self):
+        with self.assertRaisesRegex(ValueError, "bad_stop"):
+            ResearchCampaignQueueRequest(strategy_type="orb", execution_config={"bad_stop": 8},
+                                         trial_budget=1, wall_clock_budget_seconds=60)
 
     def test_date_bound_and_native_resolution(self):
         end = "2024-01-10"

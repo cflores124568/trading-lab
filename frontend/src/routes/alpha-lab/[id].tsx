@@ -116,8 +116,6 @@ export default function AlphaLabCampaignPage() {
   const [positionSize, setPositionSize] = createSignal("1");
   const [commission, setCommission] = createSignal("5");
   const [slippageTicks, setSlippageTicks] = createSignal("1");
-  const [tickSize, setTickSize] = createSignal("0.25");
-  const [tickValue, setTickValue] = createSignal("20");
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [promotionReason, setPromotionReason] = createSignal("");
@@ -197,8 +195,6 @@ export default function AlphaLabCampaignPage() {
           position_size: Number(positionSize()),
           commission: Number(commission()),
           slippage_ticks: Number(slippageTicks()),
-          tick_size: Number(tickSize()),
-          tick_value: Number(tickValue()),
           execution_mode: "bar",
         },
         trial_budget: Number(trialBudget()),
@@ -450,8 +446,6 @@ export default function AlphaLabCampaignPage() {
                     <label><span class={labelClass}>Position size (contracts)</span><input type="number" min="1" step="1" class={inputClass} value={positionSize()} onInput={(event) => setPositionSize(event.currentTarget.value)} /></label>
                     <label><span class={labelClass}>Commission / contract</span><input type="number" min="0" step="0.01" class={inputClass} value={commission()} onInput={(event) => setCommission(event.currentTarget.value)} /></label>
                     <label><span class={labelClass}>Slippage ticks</span><input type="number" min="0" step="0.1" class={inputClass} value={slippageTicks()} onInput={(event) => setSlippageTicks(event.currentTarget.value)} /></label>
-                    <label><span class={labelClass}>Tick size</span><input type="number" min="0.000001" step="0.01" class={inputClass} value={tickSize()} onInput={(event) => setTickSize(event.currentTarget.value)} /></label>
-                    <label><span class={labelClass}>Tick value</span><input type="number" min="0.000001" step="0.01" class={inputClass} value={tickValue()} onInput={(event) => setTickValue(event.currentTarget.value)} /></label>
                   </div>
                   <div class="flex flex-col gap-3 border-t border-stone-800 pt-5 sm:flex-row sm:items-center sm:justify-between">
                     <p class="text-sm text-stone-300"><span class="app-data font-semibold">{plannedTrials().toLocaleString()}</span> {plannedTrials() === 1 ? "attempt" : "attempts"} will run from a {searchSpace().toLocaleString()}-plan space, capped at {wallMinutes()} minutes.</p>

@@ -683,6 +683,13 @@ class ResearchCampaignResult(ResearchCampaignSummary):
     audit_events: List[ResearchCampaignAuditEvent] = Field(default_factory=list)
 
 
+def validate_search_execution(config: dict) -> None:
+    unknown = config.keys() - BacktestRunConfig.model_fields.keys()
+    if unknown:
+        raise ValueError(f"Unsupported search execution settings: {', '.join(sorted(unknown))}")
+    BacktestRunConfig.model_validate(config)
+
+
 class ResearchCampaignQueueRequest(BaseModel):
     strategy_type: StrategyType
     parameter_space: dict[str, List[Any]] = Field(default_factory=dict)
@@ -693,6 +700,7 @@ class ResearchCampaignQueueRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_parameter_space(self) -> "ResearchCampaignQueueRequest":
+        validate_search_execution(self.execution_config)
         combinations = 1
         for key, values in self.parameter_space.items():
             if not key.strip() or not values:
