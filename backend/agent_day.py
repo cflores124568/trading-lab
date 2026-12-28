@@ -28,7 +28,7 @@ from services.paper_risk_service import assess_pretrade_risk
 from services.prop_firm_eval import evaluate_prop_firm
 
 PROMPT_VERSION = "day-v2"
-CONTEXT_VERSION = "day-v3"  # The same view plus the bigger picture.
+CONTEXT_VERSION = "day-v4"  # Calendar-aware context with incomplete periods omitted.
 DOLLARS_PER_POINT = 2.0
 SPREAD = default_execution_config_for_symbol("MNQ")
 SIGNALS = {"buy": 1, "sell": -1, "exit": 0}

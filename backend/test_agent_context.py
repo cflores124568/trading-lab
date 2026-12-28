@@ -69,7 +69,8 @@ class ContextTests(unittest.TestCase):
         self.assertIsNone(view.previous_day_high)
         self.assertEqual([(b.days_ago, b.close) for b in view.daily_bars], [(0, 500)])
         view = Background(DAY, OPEN, self.path).view()
-        self.assertEqual([(b.days_ago, b.close) for b in view.daily_bars], [(1, 500)])
+        self.assertEqual([(b.days_ago, b.close) for b in view.daily_bars], [(2, 500)])
+        self.assertIsNone(view.previous_day_close)
         self.assertEqual((view.overnight_high, view.thirty_minute_bars), (None, ()))
 
     def test_full_run_updates_context_and_keeps_the_basic_view_unchanged(self):
@@ -80,10 +81,27 @@ class ContextTests(unittest.TestCase):
             provider = ScriptedProvider(scripted_replies([], DAY, 15))
             report = run_day(DAY, provider, rows.append, rules=RULES, max_requests=30, every=15,
                              context=context, path=self.path)
-            self.assertEqual(report["prompt_version"], "day-v3" if context else "day-v2")
+            self.assertEqual(report["prompt_version"], "day-v4" if context else "day-v2")
         for basic, wider in zip(logs[False], logs[True]):
             picture = wider["view"].pop("bigger_picture")
             self.assertEqual(basic["view"], wider["view"])
         self.assertEqual(picture["thirty_minute_bars"][-1]["end"], "15:30")  # Asked at 15:45.
         self.assertEqual(picture["daily_bars"][-1]["volume"], 930 + 375)
         self.assertNotIn("2025", json.dumps(picture))
+
+    def test_overnight_gap_does_not_make_a_completed_half_hour(self):
+        night = trading_day(DAY, 300)
+        # Duplicate one minute to keep the row count unchanged.
+        night[4] = night[3]
+        self.write(trading_day(date(2025, 9, 16), 200), night)
+        view = Background(DAY, OPEN, self.path).view()
+        self.assertEqual(view.previous_day_close, 200)
+        self.assertEqual(view.thirty_minute_bars[0].end, "19:00")
+        self.assertIsNone(view.overnight_high)
+        self.assertIsNone(view.overnight_low)
+
+    def test_missing_prior_close_is_unavailable(self):
+        self.write(trading_day(date(2025, 9, 16), 200, until=15), trading_day(DAY, 300))
+        view = Background(DAY, OPEN, self.path).view()
+        self.assertIsNone(view.previous_day_close)
+        self.assertEqual(view.overnight_high, 301)
