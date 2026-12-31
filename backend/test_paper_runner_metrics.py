@@ -31,6 +31,32 @@ class WorkerMetricsTests(unittest.TestCase):
             self.assertEqual(self.sample("pass_duration_seconds_count"), 2)
             self.assertEqual(self.sample("advance_attempts_total", outcome="stepped"), 0)
 
+    def test_slow_peer_cannot_turn_a_single_exception_into_a_retry(self):
+        started = self.now
+        self.metrics.advance("first", "exception")
+        self.now += 31
+        self.metrics.advance("slow-peer", "stepped")
+        self.metrics.completed(started, owned=1)
+
+        self.assertEqual(self.sample("advance_attempts_total", outcome="exception"), 1)
+        self.assertEqual(self.sample("oldest_retry_seconds"), 0)
+
+    def test_retry_age_ends_at_the_last_exception_even_during_a_long_pass(self):
+        self.metrics.advance("first", "exception")
+        self.metrics.completed(self.now, owned=0)
+        self.now += 2
+        started = self.now
+        self.metrics.advance("first", "exception")
+        self.now += 31
+        self.metrics.advance("second", "exception")
+        self.metrics.completed(started, owned=0)
+        self.assertEqual(self.sample("oldest_retry_seconds"), 2)
+
+        self.now += 30
+        self.metrics.advance("second", "exception")
+        self.metrics.completed(self.now, owned=0)
+        self.assertEqual(self.sample("oldest_retry_seconds"), 30)
+
     def test_healthy_peer_cannot_hide_repeated_exception_and_approval_clears_it(self):
         def advance(session_id, **kwargs):
             if session_id == "sensitive-id":

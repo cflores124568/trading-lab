@@ -36,6 +36,11 @@ is no external notification or automatic restart. Check the worker log with
 The scheduler rule uses a fixed 30 seconds. Review it if you tune the
 Compose probe. The container health status also has its own retry delay.
 
+With multiple workers, Docker DNS can drop a stopped replica while others
+remain healthy. In that case `PaperWorkerUnreachable` can stay silent.
+Compare the number of healthy targets with the expected replica count
+when investigating reduced capacity.
+
 ## Queries
 
 Use the [query page](http://127.0.0.1:9090/query) to compare workers by instance.
@@ -52,7 +57,9 @@ histogram_quantile(0.99, rate(trading_lab_paper_pass_duration_seconds_bucket[5m]
 An idle scheduler keeps completing passes. A healthy scrape alone says
 nothing about session progress. Advance outcomes distinguish normal steps,
 approval waits, completion, guardrails, failures and thrown exceptions.
-Long polls and pauses do not count as retries. The retry clock resets on
+Retry age measures the time between the first and latest exceptions for the
+same session on consecutive passes. A single exception counts as zero seconds,
+even if another session takes a long time to finish. The retry clock resets on
 a pass without that exception, ownership transfer or restart. This signal
 cannot detect every silent stall or retries alternating across workers.
 Session IDs, lease tokens and error text stay out of exported labels.

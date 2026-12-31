@@ -134,6 +134,7 @@ class ProcessProbeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             env = dict(os.environ,
                        DATABASE_URL=make_dsn(dsn, options=f"-csearch_path={schema}"),
+                       PAPER_RUNNER_METRICS_ADDR="",
                        PAPER_RUNNER_HEALTH_DIR=directory, PAPER_RUNNER_STALE_SECONDS="5")
             command = [sys.executable, cli.__file__]
             snapshot = LoopHealth(Path(directory)).snapshot
