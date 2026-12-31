@@ -8,7 +8,7 @@ x-backend: &backend
   depends_on:
     db:
       condition: service_healthy
-  environment:
+  environment: &backend-env
     DATABASE_URL: postgresql://${POSTGRES_USER:-trading}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-trading_lab}
   volumes:
     - ./backend/data:/app/data:ro
@@ -58,6 +58,12 @@ services:
   paper_runner:
     <<: *backend
     command: ["python", "paper_runner_worker.py"]
+    environment:
+      <<: *backend-env
+      PAPER_RUNNER_HEALTH_DIR: /run/paper-runner
+      PAPER_RUNNER_STALE_SECONDS: ${PAPER_RUNNER_STALE_SECONDS:-30}
+    tmpfs:
+      - /run/paper-runner:uid=1000,mode=0700
     healthcheck:
       test: ["CMD", "python", "paper_runner_worker.py", "--healthcheck"]
       interval: 30s

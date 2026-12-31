@@ -1,0 +1,44 @@
+rule_files:
+  - paper-runner.rules.yml
+evaluation_interval: 5s
+
+tests:
+  - name: Three independent failures fire and recover
+    interval: 5s
+    input_series:
+      - series: 'up{job="paper_runner",instance="offline"}'
+        values: '0x8 1x3'
+      - series: 'up{job="paper_runner",instance="blocked"}'
+        values: '1x12'
+      - series: 'trading_lab_paper_loop_age_seconds{job="paper_runner",instance="blocked"}'
+        values: '0+5x8 0x3'
+      - series: 'trading_lab_paper_oldest_retry_seconds{job="paper_runner",instance="retrying"}'
+        values: '0+5x8 0x3'
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertstate="firing"}) or vector(0)'
+        eval_time: 10s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+      - expr: 'count by (alertname, instance) (ALERTS{alertstate="firing"})'
+        eval_time: 40s
+        exp_samples:
+          - labels: '{alertname="PaperWorkerUnreachable",instance="offline"}'
+            value: 1
+          - labels: '{alertname="PaperSchedulerStalled",instance="blocked"}'
+            value: 1
+          - labels: '{alertname="PaperSessionRetrying",instance="retrying"}'
+            value: 1
+      - expr: 'count(ALERTS{alertstate="firing"}) or vector(0)'
+        eval_time: 50s
+        exp_samples:
+          - labels: '{}'
+            value: 0
+  - name: Empty discovery still alerts
+    interval: 5s
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="PaperWorkerUnreachable",alertstate="firing"})'
+        eval_time: 20s
+        exp_samples:
+          - labels: '{}'
+            value: 1

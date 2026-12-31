@@ -25,6 +25,37 @@ cd backend
 
 Docker Compose runs the same worker as `paper_runner`.
 
+## Worker health
+
+Both Compose configurations run `python paper_runner_worker.py --healthcheck`.
+The command exits successfully when Postgres answers `SELECT 1` and the
+scheduler has recently completed a pass. An idle pass counts. A single
+session can still fail repeatedly while the loop keeps running.
+
+Each worker publishes a monotonic timestamp by replacing a file on its own
+in-memory mount. The probe reads it from a separate process. If the scheduler
+freezes, the timestamp stops changing even when Postgres still answers.
+This signal has no effect on lease ownership, session state or restarts.
+
+| Probe output | What to check |
+| --- | --- |
+| `scheduler loop stale` | Inspect worker logs for slow passes, blocked queries or snapshot write failures. |
+| `loop snapshot missing or invalid` | Wait for the first pass, then check the worker's private mount and permissions. |
+| `database check failed` | Check database readiness and connectivity from the worker. |
+
+`PAPER_RUNNER_STALE_SECONDS` defaults to 30. A pass that takes that long
+can trigger a stale result. Tune against measured pass times under load.
+Compose waits for five consecutive failures before marking the container
+unhealthy. The root file checks every 30 seconds and the backend file every
+10 seconds. The stale threshold alone does not predict detection time.
+
+Outside Compose, the command checks only the database unless both processes
+use the same `PAPER_RUNNER_HEALTH_DIR`. Give each worker a fresh, private,
+writable directory on the same machine as its probe.
+
+For scrape health, scheduler timing and repeated session errors, see
+[paper worker monitoring](PAPER_MONITORING.md).
+
 ## One transaction per bar
 
 Execution state, the cursor, events and candidate updates for a bar commit
@@ -66,8 +97,17 @@ during processing, takeover, rollback after a fill and control failures.
 
 ```bash
 cd backend
-./venv/bin/python -m unittest test_db_transactions test_paper_runner_fencing test_paper_runner_worker test_paper_session_repo
+DATABASE_URL= ./venv/bin/python -m unittest test_db_transactions test_paper_runner_fencing test_paper_runner_worker test_paper_runner_health test_paper_session_repo
 PAPER_FENCING_TEST_DSN='<isolated PostgreSQL DSN>' ./venv/bin/python -m unittest test_paper_controls test_paper_runner_fencing test_paper_approval_resolution
 ```
 
-CI runs them against a real PostgreSQL service.
+CI runs them against a real PostgreSQL service. To run the freeze drill on
+POSIX, supply a disposable test database. Like the fencing cases, the drill
+leaves its schema in that database. The test starts its own idle worker
+in a unique schema and uses a five-second threshold. It suspends the worker,
+checks that only the database-only probe passes, then resumes the worker
+and waits for a new pass.
+
+```bash
+DATABASE_URL= PAPER_FENCING_TEST_DSN='<isolated PostgreSQL DSN>' ./venv/bin/python -m unittest -v test_paper_runner_health.ProcessProbeTests
+```

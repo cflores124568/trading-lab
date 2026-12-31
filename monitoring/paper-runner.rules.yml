@@ -1,0 +1,17 @@
+groups:
+  - name: paper-runner
+    rules:
+      - alert: PaperWorkerUnreachable
+        expr: up{job="paper_runner"} == 0 or absent(up{job="paper_runner"})
+        for: 15s
+        annotations:
+          summary: Prometheus cannot scrape the paper worker. Check the container and service discovery.
+      - alert: PaperSchedulerStalled
+        expr: trading_lab_paper_loop_age_seconds{job="paper_runner"} >= 30
+        for: 10s
+        annotations:
+          summary: The worker responds but its scheduler is overdue. Check pass durations and database waits.
+      - alert: PaperSessionRetrying
+        expr: trading_lab_paper_oldest_retry_seconds{job="paper_runner"} >= 30
+        annotations:
+          summary: A session keeps failing on the same worker. Check advance errors in the worker log.
