@@ -48,7 +48,16 @@ def main() -> int:
         health.starting()
     from services.paper_runner_worker import DurablePaperRunnerWorker
 
-    worker = DurablePaperRunnerWorker()
+    metrics = None
+    address = os.environ.get("PAPER_RUNNER_METRICS_ADDR")
+    if address:
+        from prometheus_client import start_http_server
+        from services.paper_runner_metrics import PaperRunnerMetrics
+
+        metrics = PaperRunnerMetrics()
+        start_http_server(9808, addr=address, registry=metrics.registry)
+
+    worker = DurablePaperRunnerWorker(metrics=metrics)
     worker.run_forever(on_pass=health.completed if health else None)
     return 0
 

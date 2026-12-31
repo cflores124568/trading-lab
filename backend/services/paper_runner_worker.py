@@ -9,7 +9,10 @@ import time
 import uuid
 from dataclasses import dataclass
 from time import sleep
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    from services.paper_runner_metrics import PaperRunnerMetrics
 
 from services.paper_runner_lease_repo import (
     DEFAULT_RUNNER_LEASE_TTL_SECONDS,
@@ -44,15 +47,18 @@ class DurablePaperRunnerWorker:
         lease_ttl_seconds: int = DEFAULT_RUNNER_LEASE_TTL_SECONDS,
         idle_poll_seconds: float = DEFAULT_WORKER_IDLE_POLL_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
+        metrics: PaperRunnerMetrics | None = None,
     ) -> None:
         self.owner_id = owner_id or _default_owner_id()
         self.lease_ttl_seconds = int(lease_ttl_seconds)
         self.idle_poll_seconds = max(0.01, float(idle_poll_seconds))
         self._monotonic = monotonic
+        self._metrics = metrics
         self._owned: dict[str, _OwnedRunnerLease] = {}
 
     def run_once(self) -> int:
         """Discover work, renew ownership, and advance each due session once."""
+        started = self._monotonic()
         runnable_ids = list_runnable_paper_session_ids(limit=1000)
         runnable = set(runnable_ids)
         self._release_sessions_not_in(runnable)
@@ -98,9 +104,13 @@ class DurablePaperRunnerWorker:
                     lease_token=owned.lease_token,
                 )
             except Exception:
+                if self._metrics:
+                    self._metrics.advance(paper_session_id, "exception")
                 logger.exception("Paper runner worker lost session %s.", paper_session_id)
                 self._release_owned(paper_session_id, owned)
                 continue
+            if self._metrics:
+                self._metrics.advance(paper_session_id, outcome)
             if outcome != "stepped":
                 self._release_owned(paper_session_id, owned)
                 continue
@@ -112,6 +122,8 @@ class DurablePaperRunnerWorker:
             owned.next_advance_at = now + max(1, poll_ms) / 1000
             advanced += 1
 
+        if self._metrics:
+            self._metrics.completed(started, len(self._owned))
         return advanced
 
     def run_forever(self, *, on_pass: Callable[[], None] | None = None) -> None:

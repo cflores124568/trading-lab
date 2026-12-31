@@ -20,6 +20,16 @@ jobs:
           terraform -chdir=infra validate
       - name: Check private deployment boundaries
         run: bash scripts/check-deploy-policy.sh
+      - name: Validate paper worker monitoring and alert scenarios
+        env:
+          POSTGRES_PASSWORD: ci_only
+        run: |
+          image=$(docker compose -f compose.yaml -f compose.monitoring.yaml config --format json | jq -er '.services.prometheus.image')
+          promtool() {
+            docker run --rm --network none -v "$PWD/monitoring:/etc/prometheus:ro" --entrypoint /bin/promtool "$image" "$@"
+          }
+          promtool check config /etc/prometheus/prometheus.yml
+          promtool test rules /etc/prometheus/paper-runner.test.yml
 
   backend:
     runs-on: ubuntu-latest

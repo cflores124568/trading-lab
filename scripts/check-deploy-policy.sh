@@ -2,7 +2,7 @@
 set -euo pipefail
 
 check_ports() {
-  POSTGRES_PASSWORD=ci_only docker compose --env-file /dev/null -f "$1" config --format json |
+  POSTGRES_PASSWORD=ci_only docker compose --env-file /dev/null -f "$1" "${@:3}" config --format json |
     jq -e --argjson expected "$2" '
       .services as $services |
       all($services[]; .network_mode != "host") and
@@ -12,6 +12,10 @@ check_ports() {
 }
 
 check_ports compose.yaml '[["web","127.0.0.1","80",80,"tcp"]]'
+check_ports compose.yaml '[
+  ["prometheus","127.0.0.1","9090",9090,"tcp"],
+  ["web","127.0.0.1","80",80,"tcp"]
+]' -f compose.monitoring.yaml
 check_ports backend/docker-compose.yml '[
   ["api","127.0.0.1","8000",8000,"tcp"],
   ["db","127.0.0.1","5432",5432,"tcp"]

@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 3s
+  evaluation_interval: 5s
+
+rule_files:
+  - paper-runner.rules.yml
+
+scrape_configs:
+  - job_name: paper_runner
+    dns_sd_configs:
+      - names: [paper_runner]
+        type: A
+        port: 9808
+        refresh_interval: 10s
