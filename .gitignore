@@ -32,6 +32,7 @@ docs/*
 !docs/MCP.md
 !docs/DEPLOYMENT.md
 !docs/openapi.json
+!docs/PAPER_MONITORING.md
 !docs/PAPER_RUNNER.md
 !docs/PAPER_TRADING_GUIDE.md
 !docs/PROP_FIRM_RULES.md
