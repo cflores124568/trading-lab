@@ -8,6 +8,7 @@ import socket
 import time
 import uuid
 from dataclasses import dataclass
+from time import sleep
 from typing import Callable
 
 from services.paper_runner_lease_repo import (
@@ -113,11 +114,13 @@ class DurablePaperRunnerWorker:
 
         return advanced
 
-    def run_forever(self) -> None:
+    def run_forever(self, *, on_pass: Callable[[], None] | None = None) -> None:
         try:
             while True:
                 self.run_once()
-                time.sleep(self.idle_poll_seconds)
+                if on_pass is not None:
+                    on_pass()
+                sleep(self.idle_poll_seconds)
         finally:
             self.close()
 
